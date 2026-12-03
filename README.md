@@ -32,7 +32,9 @@ and no server; the optional show tracking and help alerts use the online service
 | **Denon soundbar** | IR (Kaseikyo), *experimental* | power, volume, mute |
 
 The RS90's hardware keys (arrows, select, back, menu, volume, mute, play/pause, page up/down)
-are mapped too. Settings has a key tester to identify other keys.
+are mapped too. Settings has a key tester to identify other keys. With the screen
+off, play/pause and volume act on the first press (through a media session); Android keeps the
+first press of any other key from apps, so those only wake the remote.
 
 ## Screens
 

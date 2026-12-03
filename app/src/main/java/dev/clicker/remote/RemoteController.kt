@@ -117,6 +117,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     private val queue = Channel<Queued>(capacity = 16)
 
+    /** Keys pressed while the screen is off. */
+    private val mediaKeys: MediaKeys
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             for (job in queue) {
@@ -130,6 +133,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        mediaKeys = MediaKeys(app, onPlayPause = { key(Key.PLAY_PAUSE) }, onVolume = ::volumeNudge)
         // The activity calls reconnect() as soon as it starts, so the first button press is quick.
         shows.importPending()
         help.importPending()
@@ -140,7 +144,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     fun reconnect() = background("reconnect") {
         shows.importPending() // retries a list that couldn't be fully imported while offline
         shows.refreshIfStale()
-        if (settings.atvCredentials != null && settings.atvHost.isNotEmpty() && atv?.isConnected != true) {
+        if (settings.atvCredentials != null && settings.atvHost.isNotEmpty()) {
             runCatching { appleTv() }.onFailure { Log.w(TAG, "Apple TV: $it") }
         }
         if (settings.lgHost.isNotEmpty() && lg?.isConnected != true) {
@@ -175,7 +179,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     private suspend fun appleTv(): AppleTvClient {
         val creds = settings.atvCredentials ?: throw AppleTvException("Pair the Apple TV in Settings first")
         if (settings.atvHost.isEmpty()) throw AppleTvException("Set the Apple TV address in Settings")
-        atv?.let { if (it.isConnected) return it }
+        atv?.let { if (it.isConnected && it.isAlive()) return it }
         _state.update { it.copy(atv = LinkState.CONNECTING) }
         try {
             val client = atv ?: newAppleTv(settings.atvPort).also { atv = it }
@@ -394,6 +398,15 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+        }
+    }
+
+    /** One volume step, for presses that arrive without a release (screen off). */
+    private fun volumeNudge(direction: Int) = run("volume step") {
+        if (_state.value.volumeTarget == VolumeTarget.APPLE_TV) {
+            withAtv { it.press(if (direction > 0) HidCommand.VolumeUp else HidCommand.VolumeDown) }
+        } else {
+            volumeStep(direction)
         }
     }
 
@@ -659,6 +672,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     fun testIr(signal: IrSignal) = run("IR") { ir.send(signal) }
 
     override fun onCleared() {
+        mediaKeys.release()
         atv?.close()
         lg?.close()
     }

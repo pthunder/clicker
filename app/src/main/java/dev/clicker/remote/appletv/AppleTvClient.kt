@@ -1,5 +1,7 @@
 package dev.clicker.remote.appletv
 
+import kotlinx.coroutines.withTimeoutOrNull
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -201,6 +203,22 @@ class AppleTvClient(
         )
     }
 
+    /** When the Apple TV last answered (counts time asleep). */
+    @Volatile private var lastReplyAt = 0L
+
+    /**
+     * After an idle spell, checks with a harmless query that the link survived (Wi-Fi may have
+     * slept), so a button press isn't spent on a dead connection.
+     */
+    suspend fun isAlive(): Boolean {
+        if (SystemClock.elapsedRealtime() - lastReplyAt < IDLE_MS) return true
+        val ok = withTimeoutOrNull(PROBE_MS) {
+            runCatching { request("FetchAttentionState", emptyMap()) }.isSuccess
+        } ?: false
+        if (!ok) isConnected = false
+        return ok
+    }
+
     // ---- Commands --------------------------------------------------------------------------
 
     /** Sends just the press ([down] = true) or just the release of a button, for press-and-hold. */
@@ -311,7 +329,15 @@ class AppleTvClient(
                 CompanionConnection.FrameType.E_OPACK,
                 Opack.pack(mapOf("_i" to identifier, "_t" to 2, "_c" to content, "_x" to id)),
             )
-            return withTimeout(TIMEOUT_MS) { waiter.await() }
+            val reply = withTimeoutOrNull(TIMEOUT_MS) { waiter.await() }
+            if (reply == null) {
+                // No answer: the link died quietly (Wi-Fi sleep). Drop it so the next use
+                // reconnects. This command isn't repeated: it may have arrived.
+                isConnected = false
+                throw IllegalStateException("The Apple TV didn't answer")
+            }
+            lastReplyAt = SystemClock.elapsedRealtime()
+            return reply
         } catch (e: IOException) {
             isConnected = false
             throw AppleTvException("Lost connection to Apple TV", e)
@@ -324,5 +350,7 @@ class AppleTvClient(
         private const val TAG = "ClickerATV"
         const val DEFAULT_PORT = 49153
         private const val TIMEOUT_MS = 6000L
+        private const val IDLE_MS = 30_000L
+        private const val PROBE_MS = 1500L
     }
 }
