@@ -48,4 +48,56 @@ object IrCodes {
         val volumeDown = Kaseikyo.encode(ADDR, 0x85)
         val mute = Kaseikyo.encode(ADDR, 0x86)
     }
+
+    /**
+     * Yamaha AV receivers: NEC address 0x7A (main zone). Used only when the receiver can't be
+     * reached over Wi-Fi. Not yet confirmed on the TSR-7850.
+     */
+    object Yamaha {
+        private const val ADDR = 0x7A
+        val power = Nec.encode(ADDR, 0x1F)
+        val powerOn = Nec.encode(ADDR, 0x1D)
+        val standby = Nec.encode(ADDR, 0x1E)
+        val volumeUp = Nec.encode(ADDR, 0x1A)
+        val volumeDown = Nec.encode(ADDR, 0x1B)
+        val mute = Nec.encode(ADDR, 0x1C)
+    }
+
+    /** Xbox One / Series (the Xbox Media Remote; Flipper-IRDB Consoles/Microsoft): extended NEC, address 0xD880. */
+    object Xbox {
+        private const val ADDR = 0xD880
+        val power = Nec.encode(ADDR, 0x2F)
+        val up = Nec.encode(ADDR, 0x1E)
+        val down = Nec.encode(ADDR, 0x1F)
+        val left = Nec.encode(ADDR, 0x20)
+        val right = Nec.encode(ADDR, 0x21)
+        val a = Nec.encode(ADDR, 0x66)
+        val b = Nec.encode(ADDR, 0x65)
+        val home = Nec.encode(ADDR, 0x64)
+        val menu = Nec.encode(ADDR, 0x6F)
+        val view = Nec.encode(ADDR, 0x22)
+        val playPause = Nec.encode(ADDR, 0x70)
+    }
+
+    /** Panasonic DP-UB820 Blu-ray player (Flipper-IRDB Blu-Ray/Panasonic_DPUB820): Kaseikyo. */
+    object PanasonicBluray {
+        private val PLAYBACK = Kaseikyo.flipperHex("B0 02 20 00")
+        private val MENUS = Kaseikyo.flipperHex("B0 02 20 01")
+        private val NAV = Kaseikyo.flipperHex("B0 02 20 02")
+        private val EXTRA = Kaseikyo.flipperHex("B1 02 20 01")
+        val power = Kaseikyo.encode(PLAYBACK, 0x3D0)
+        val eject = Kaseikyo.encode(PLAYBACK, 0x010)
+        val play = Kaseikyo.encode(PLAYBACK, 0x0A0)
+        val pause = Kaseikyo.encode(PLAYBACK, 0x060)
+        val stop = Kaseikyo.encode(PLAYBACK, 0x000)
+        val home = Kaseikyo.encode(MENUS, 0x170)
+        val back = Kaseikyo.encode(NAV, 0x010)
+        val ok = Kaseikyo.encode(NAV, 0x020)
+        val up = Kaseikyo.encode(NAV, 0x050)
+        val down = Kaseikyo.encode(NAV, 0x060)
+        val left = Kaseikyo.encode(NAV, 0x070)
+        val right = Kaseikyo.encode(NAV, 0x080)
+        val topMenu = Kaseikyo.encode(NAV, 0x1B0)
+        val popUp = Kaseikyo.encode(EXTRA, 0x100)
+    }
 }

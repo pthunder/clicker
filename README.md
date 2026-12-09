@@ -30,6 +30,9 @@ and no server; the optional show tracking and help alerts use the online service
 | **LG webOS TV** (2018+) | Wi-Fi, SSAP WebSocket, with IR fallback | power off, volume, mute, arrows/OK/back/home, open apps |
 | **LG TV** | IR (NEC) | power on/off, volume, input, navigation |
 | **Denon soundbar** | IR (Kaseikyo), *experimental* | power, volume, mute |
+| **Yamaha receiver** (MusicCast, e.g. TSR-7850 / RX-V6A) | Wi-Fi, Yamaha Extended Control, with IR fallback | power, input, volume with an on-screen dB readout, mute |
+| **Xbox One / Series** | Wi-Fi wake (SmartGlass discovery), IR | turn on from Sleep, arrows, A/B, home, menu, play/pause |
+| **Panasonic DP-UB820 Blu-ray** | IR (Kaseikyo) | power, arrows, OK, back, home, pop-up menu, play/pause, eject |
 
 The RS90's hardware keys (arrows, select, back, menu, volume, mute, play/pause, page up/down)
 are mapped too. Settings has a key tester to identify other keys. With the screen
@@ -95,6 +98,18 @@ restart the device.
 **Apple TV pairing note:** tvOS drops the pairing connection about 30 seconds after it shows
 the code, so enter the code promptly (the dialog shows a countdown).
 
+## Rooms and activities
+
+The top of the screen switches between rooms. Each room has its own Apple TV, TV and volume
+settings. The **Den** drives an Apple TV and an LG TV directly. The **Living Room** runs through
+an AV receiver and has activities: **Xbox** (the default), **Apple TV**, **Switch 2**,
+**Blu-ray** and **Records**. Picking one (or pressing *On*) turns on only what it needs (the
+TV, except for records, the receiver on that device's input, and the device itself where it can
+be woken), and the remote's keys then drive that device. Volume goes to the receiver and shows
+its level. Opening an app or a show switches to the Apple TV first. Receiver inputs for each
+activity are picked in Settings; inputs renamed on the receiver (for example "Switch 2") are
+matched automatically.
+
 ## Setup
 
 1. **Apple TV**: Settings → Apple TV → *Find* → pick it → *Pair*, then type the 4-digit code
@@ -102,8 +117,12 @@ the code, so enter the code promptly (the dialog shows a countdown).
 2. **LG TV**: Settings → LG TV → *Find* (or type its address) → *Connect*, then accept the
    prompt on the TV. To let *On* wake the TV over Wi-Fi, turn on the TV's *Turn on via Wi-Fi*
    (or *Mobile TV On*) setting; otherwise *On* uses IR.
-3. **Volume**: choose Apple TV (best when the TV/soundbar follows HDMI-CEC), LG TV, or the Denon
-   soundbar over IR.
+3. **Volume**: choose Apple TV (best when the TV/soundbar follows HDMI-CEC), LG TV, the Denon
+   soundbar over IR, or a Yamaha receiver.
+4. **Living Room** (pick the room first; steps 1 and 2 apply to its own Apple TV and TV):
+   Settings → Yamaha receiver → *Find* → *Connect* (turn on the receiver's *Network Standby* so it
+   answers while off), then check each activity's input. Xbox → *Find* saves the console id; set
+   its power mode to *Sleep* so it can be woken over Wi-Fi.
 
 Addresses can also be set over adb:
 
@@ -212,7 +231,7 @@ through GitHub's *Report a vulnerability* (Security tab) rather than in a public
 ## Not affiliated
 
 Clicker is an independent project. It is not affiliated with or endorsed by Haptique / Cantata,
-Apple, LG, Denon, TVmaze, TMDB, JustWatch, Pushover or any streaming service.
+Apple, LG, Denon, Yamaha, Microsoft, Nintendo, Panasonic, TVmaze, TMDB, JustWatch, Pushover or any streaming service.
 
 ## License
 

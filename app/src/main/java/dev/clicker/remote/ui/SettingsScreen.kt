@@ -42,7 +42,14 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import dev.clicker.remote.Activity
 import dev.clicker.remote.BackgroundMode
+import dev.clicker.remote.Room
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import dev.clicker.remote.LinkState
 import dev.clicker.remote.RemoteController
 import dev.clicker.remote.VolumeTarget
@@ -52,8 +59,8 @@ import dev.clicker.remote.ir.IrCodes
 fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () -> Unit) {
     val state by controller.state.collectAsState()
     val settings = controller.settings
-    var atvHost by remember { mutableStateOf(settings.atvHost) }
-    var lgHost by remember { mutableStateOf(settings.lgHost) }
+    var atvHost by remember(state.room) { mutableStateOf(settings.atvHost) }
+    var lgHost by remember(state.room) { mutableStateOf(settings.lgHost) }
     var pin by remember { mutableStateOf("") }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -63,6 +70,18 @@ fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () ->
         }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.message?.let { Text(it, color = MaterialTheme.colorScheme.primary, fontSize = 13.sp) }
+
+        // ---- Room
+        Text("Room", fontWeight = FontWeight.SemiBold)
+        RoomPicker(state.room, controller::setRoom)
+        Text("The devices below belong to the ${state.room.label}.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        if (state.room == Room.LIVING_ROOM) {
+            HorizontalDivider()
+            LivingRoomSettings(controller)
+        }
+
+        HorizontalDivider()
 
         // ---- Apple TV
         Section("Apple TV", state.atv)
@@ -105,7 +124,7 @@ fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () ->
 
         // ---- Input switching
         Text("After On, switch the TV to the Apple TV's input", fontWeight = FontWeight.SemiBold)
-        var tvInput by remember { mutableStateOf(settings.atvTvInput) }
+        var tvInput by remember(state.room) { mutableStateOf(settings.atvTvInput) }
         Row(verticalAlignment = Alignment.CenterVertically) {
             listOf("HDMI_1" to "1", "HDMI_2" to "2", "HDMI_3" to "3", "HDMI_4" to "4", "" to "Off").forEach { (id, label) ->
                 RadioButton(selected = tvInput == id, onClick = { tvInput = id; controller.setAtvTvInput(id) })
@@ -211,6 +230,19 @@ fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () ->
             OutlinedButton(onClick = { controller.testIr(IrCodes.LgTv.volumeDown) }) { Text("Vol−") }
             OutlinedButton(onClick = { controller.testIr(IrCodes.LgTv.volumeUp) }) { Text("Vol+") }
         }
+        Text("Yamaha receiver", fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { controller.testIr(IrCodes.Yamaha.powerOn) }) { Text("On") }
+            OutlinedButton(onClick = { controller.testIr(IrCodes.Yamaha.standby) }) { Text("Off") }
+            OutlinedButton(onClick = { controller.testIr(IrCodes.Yamaha.volumeDown) }) { Text("Vol−") }
+            OutlinedButton(onClick = { controller.testIr(IrCodes.Yamaha.volumeUp) }) { Text("Vol+") }
+        }
+        Text("Xbox and Blu-ray", fontSize = 13.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { controller.testIr(IrCodes.Xbox.home) }) { Text("Xbox") }
+            OutlinedButton(onClick = { controller.testIr(IrCodes.PanasonicBluray.power) }) { Text("BD power") }
+            OutlinedButton(onClick = { controller.testIr(IrCodes.PanasonicBluray.eject) }) { Text("Eject") }
+        }
 
         HorizontalDivider()
 
@@ -287,4 +319,82 @@ private fun Section(title: String, link: LinkState) {
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+fun RoomPicker(room: Room, onPick: (Room) -> Unit, modifier: Modifier = Modifier) {
+    SingleChoiceSegmentedButtonRow(modifier.fillMaxWidth()) {
+        Room.entries.forEachIndexed { i, r ->
+            SegmentedButton(
+                selected = room == r,
+                onClick = { onPick(r) },
+                shape = SegmentedButtonDefaults.itemShape(i, Room.entries.size),
+            ) { Text(r.label, fontSize = 14.sp) }
+        }
+    }
+}
+
+/** The receiver, the Xbox, and which receiver input each activity uses. */
+@Composable
+private fun LivingRoomSettings(controller: RemoteController) {
+    val state by controller.state.collectAsState()
+    val settings = controller.settings
+    var yamahaHost by remember { mutableStateOf(settings.yamahaHost) }
+
+    Section("Yamaha receiver", state.receiver)
+    state.receiverStatus?.let {
+        Text("${if (it.on) "On" else "Standby"} · ${it.input.uppercase()} · ${it.display ?: it.volume}${if (it.muted) " · muted" else ""}", fontSize = 13.sp)
+    }
+    OutlinedTextField(
+        value = yamahaHost, onValueChange = { yamahaHost = it }, label = { Text("Address") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.fillMaxWidth(),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = controller::findYamaha) { Text("Find") }
+        Button(onClick = { controller.setYamahaAddress(yamahaHost) }) { Text("Connect") }
+    }
+    state.yamahaFound.forEach { (host, model) ->
+        TextButton(onClick = { yamahaHost = host; controller.setYamahaAddress(host) }) { Text("$model  $host") }
+    }
+    Text(
+        "Uses the receiver's Wi-Fi control (turn on Network Standby on the receiver so it answers while off). " +
+            "Without it, power and volume fall back to IR.",
+        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    Text("Receiver input for each activity", fontWeight = FontWeight.SemiBold)
+    val inputs = state.receiverInputs
+    if (inputs.isEmpty()) {
+        TextButton(onClick = controller::loadReceiverInputs, enabled = settings.yamahaHost.isNotEmpty()) { Text("Read the receiver's inputs") }
+    }
+    Activity.entries.forEach { activity ->
+        var current by remember(state.receiverInputs) { mutableStateOf(settings.activityInput(activity)) }
+        Text("${activity.label}: ${inputs.firstOrNull { it.id == current }?.name ?: current.uppercase()}", fontSize = 14.sp)
+        if (inputs.isNotEmpty()) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                inputs.forEach { input ->
+                    FilterChip(
+                        selected = current == input.id,
+                        onClick = { current = input.id; controller.setActivityInput(activity, input.id) },
+                        label = { Text(input.name, fontSize = 12.sp) },
+                    )
+                }
+            }
+        }
+    }
+
+    HorizontalDivider()
+    Text("Xbox", fontWeight = FontWeight.SemiBold)
+    Text(
+        if (settings.xboxLiveId.isNotEmpty()) "${settings.xboxHost} · ${settings.xboxLiveId}" else "Not set up",
+        fontSize = 13.sp,
+    )
+    OutlinedButton(onClick = controller::findXbox) { Text("Find") }
+    state.xboxFound.forEach { found ->
+        TextButton(onClick = { controller.chooseXbox(found) }) { Text("${found.name}  ${found.host}") }
+    }
+    Text(
+        "Turning the Xbox on over Wi-Fi needs its Power mode set to Sleep. Its buttons are sent by IR.",
+        fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

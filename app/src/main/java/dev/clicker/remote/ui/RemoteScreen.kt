@@ -72,7 +72,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.clicker.remote.Activity
 import dev.clicker.remote.AppShortcut
+import dev.clicker.remote.Room
+import dev.clicker.remote.yamaha.YamahaClient
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.Eject
+import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.VideogameAsset
 import dev.clicker.remote.DEFAULT_SHORTCUTS
 import dev.clicker.remote.Key
 import dev.clicker.remote.LinkState
@@ -96,15 +116,24 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
         }
     }
 
+    val livingRoom = state.room == Room.LIVING_ROOM
+    Box(Modifier.fillMaxSize()) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Device picker and power row; the Shows page hides them to make room for the list.
+        // Room, device picker and power row; the Shows page hides them to make room for the list.
         if (page != Page.SHOWS && page != Page.HELP) {
-            // Which device the controls and app tiles drive
             Row(verticalAlignment = Alignment.CenterVertically) {
+                RoomPicker(state.room, controller::setRoom, Modifier.weight(1f))
+                SignalLights(state.pressedAt, state.sentAt)
+                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
+            }
+            if (livingRoom) {
+                ActivityPicker(state.activity, controller::selectActivity)
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
+                // Which device the controls drive
                 SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
                     listOf(Target.APPLE_TV to "Apple TV", Target.LG_TV to "LG TV").forEachIndexed { i, (target, label) ->
                         val link = if (target == Target.APPLE_TV) state.atv else state.lg
@@ -116,14 +145,18 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
                         ) { Text(label, fontSize = 14.sp) }
                     }
                 }
-                SignalLights(state.pressedAt, state.sentAt)
-                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PillButton("On", Icons.Default.PowerSettingsNew, Modifier.weight(1f), tint = Color(0xFF66BB6A)) { controller.powerOn() }
                 PillButton("Off", Icons.Default.PowerSettingsNew, Modifier.weight(1f), tint = Color(0xFFEF9A9A)) { controller.powerOff() }
-                PillButton("Input", Icons.Default.Input, Modifier.weight(1f)) { controller.tvInput() }
+                when {
+                    livingRoom && state.activity == Activity.XBOX ->
+                        PillButton("Xbox", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
+                    livingRoom && state.activity == Activity.BLURAY ->
+                        PillButton("Player", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
+                    else -> PillButton("Input", Icons.Default.Input, Modifier.weight(1f)) { controller.tvInput() }
+                }
             }
         }
 
@@ -145,6 +178,89 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
         }
 
         PageBar(page, onPick = { page = it })
+    }
+    if (livingRoom) VolumePopup(state.receiverStatus, state.volumeShownAt)
+    }
+}
+
+private val Activity.icon: ImageVector
+    get() = when (this) {
+        Activity.XBOX -> Icons.Default.SportsEsports
+        Activity.APPLE_TV -> Icons.Default.Tv
+        Activity.SWITCH -> Icons.Default.VideogameAsset
+        Activity.BLURAY -> Icons.Default.Album
+        Activity.RECORDS -> Icons.Default.Radio
+    }
+
+/** The Living Room's activities; tapping one starts it. */
+@Composable
+private fun ActivityPicker(current: Activity, onPick: (Activity) -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Activity.entries.forEach { a ->
+            val selected = a == current
+            Surface(
+                onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPick(a) },
+                shape = RoundedCornerShape(18.dp),
+                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant,
+            ) {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(a.icon, null, Modifier.size(18.dp), tint = if (selected) Color.White else Color(0xCCFFFFFF))
+                    Spacer(Modifier.size(6.dp))
+                    Text(a.label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
+                }
+            }
+        }
+    }
+}
+
+/** The receiver's volume, as a slim bar with its dB reading. */
+@Composable
+fun VolumeMeter(status: YamahaClient.Status?, modifier: Modifier = Modifier, big: Boolean = false) {
+    val level by animateFloatAsState(status?.level ?: 0f, label = "volume")
+    val muted = status?.muted == true
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            when {
+                status == null -> "Receiver"
+                muted -> "Muted"
+                else -> status.display ?: "${status.volume}"
+            },
+            fontSize = if (big) 30.sp else 13.sp, fontWeight = FontWeight.SemiBold, color = Color.White,
+        )
+        Box(
+            Modifier.padding(top = if (big) 10.dp else 4.dp).fillMaxWidth().height(if (big) 12.dp else 6.dp)
+                .clip(RoundedCornerShape(6.dp)).background(Color(0x33FFFFFF)),
+        ) {
+            Box(
+                Modifier.fillMaxWidth(level.coerceIn(0f, 1f)).fillMaxHeight()
+                    .background(Brush.horizontalGradient(if (muted) listOf(Color(0xFF757575), Color(0xFF9E9E9E)) else listOf(Color(0xFF26C6DA), Color(0xFF7C4DFF)))),
+            )
+        }
+    }
+}
+
+/** A big volume readout that pops up for two seconds whenever the volume changes from this remote. */
+@Composable
+private fun BoxScope.VolumePopup(status: YamahaClient.Status?, shownAt: Long) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(shownAt, status?.volume, status?.muted) {
+        if (shownAt == 0L || System.currentTimeMillis() - shownAt > 2500) return@LaunchedEffect
+        visible = true
+        delay(2000)
+        visible = false
+    }
+    AnimatedVisibility(visible, Modifier.align(Alignment.Center), enter = fadeIn() + scaleIn(initialScale = 0.9f), exit = fadeOut()) {
+        Surface(shape = RoundedCornerShape(28.dp), color = Color(0xDD101018), shadowElevation = 12.dp) {
+            Column(Modifier.width(240.dp).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(
+                    if (status?.muted == true) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                    null, Modifier.size(36.dp), tint = Color.White,
+                )
+                Spacer(Modifier.height(6.dp))
+                VolumeMeter(status, Modifier.fillMaxWidth(), big = true)
+            }
+        }
     }
 }
 
@@ -233,6 +349,10 @@ private fun Controls(controller: RemoteController) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
     ) {
+        val state by controller.state.collectAsState()
+        if (state.room == Room.LIVING_ROOM) {
+            VolumeMeter(state.receiverStatus, Modifier.fillMaxWidth(0.8f))
+        }
         DPad(onKey = controller::key)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PillButton("Back", Icons.AutoMirrored.Filled.ArrowBack, Modifier.weight(1f)) { controller.key(Key.BACK) }
@@ -243,6 +363,9 @@ private fun Controls(controller: RemoteController) {
             HoldButton("Vol", Icons.Default.Remove, Modifier.weight(1f)) { down -> controller.volumeHold(-1, down) }
             PillButton("Mute", Icons.AutoMirrored.Filled.VolumeOff, Modifier.weight(0.8f), height = 52.dp) { controller.mute() }
             HoldButton("Vol", Icons.Default.Add, Modifier.weight(1f)) { down -> controller.volumeHold(+1, down) }
+        }
+        if (state.room == Room.LIVING_ROOM && state.activity == Activity.BLURAY) {
+            PillButton("Eject", Icons.Default.Eject, Modifier.fillMaxWidth()) { controller.eject() }
         }
     }
 }

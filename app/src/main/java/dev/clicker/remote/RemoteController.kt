@@ -18,6 +18,8 @@ import dev.clicker.remote.shows.AppleTvLinks
 import dev.clicker.remote.shows.Show
 import dev.clicker.remote.shows.ShowStore
 import dev.clicker.remote.shows.StreamingApps
+import dev.clicker.remote.xbox.Xbox
+import dev.clicker.remote.yamaha.YamahaClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -54,6 +56,9 @@ val DEFAULT_SHORTCUTS = listOf(
 )
 
 data class UiState(
+    val room: Room = Room.DEN,
+    /** The Living Room's current activity. */
+    val activity: Activity = Activity.XBOX,
     val target: Target = Target.APPLE_TV,
     val volumeTarget: VolumeTarget = VolumeTarget.APPLE_TV,
     val atv: LinkState = LinkState.NOT_SET_UP,
@@ -73,6 +78,14 @@ data class UiState(
     val pressedAt: Long = 0,
     /** Last command a device confirmed (epoch ms): lights the "sent" indicator. */
     val sentAt: Long = 0,
+    val receiver: LinkState = LinkState.NOT_SET_UP,
+    /** The receiver's power, input and volume, read every few seconds while the app is open. */
+    val receiverStatus: YamahaClient.Status? = null,
+    /** When the volume last changed from this remote (epoch ms): shows the big volume readout. */
+    val volumeShownAt: Long = 0,
+    val receiverInputs: List<YamahaClient.Input> = emptyList(),
+    val yamahaFound: List<Pair<String, String>> = emptyList(),
+    val xboxFound: List<Xbox.Found> = emptyList(),
 )
 
 enum class Key { UP, DOWN, LEFT, RIGHT, OK, BACK, HOME, PLAY_PAUSE, MENU }
@@ -101,6 +114,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     private val _state = MutableStateFlow(
         UiState(
+            room = settings.room,
+            activity = settings.activity,
+            receiver = if (settings.yamahaHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
             target = settings.target,
             volumeTarget = settings.volumeTarget,
             atv = if (settings.atvCredentials != null && settings.atvHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
@@ -138,6 +154,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         shows.importPending()
         help.importPending()
         shows.startAutoRefresh()
+        watchReceiver()
     }
 
     /** Connects any configured device that isn't connected. Called whenever the remote wakes up. */
@@ -150,6 +167,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         if (settings.lgHost.isNotEmpty() && lg?.isConnected != true) {
             runCatching { lgTv() }.onFailure { Log.w(TAG, "LG TV: $it") }
         }
+        if (livingRoom) refreshReceiver(show = false)
     }
 
     private fun newAppleTv(port: Int) = AppleTvClient(settings.atvHost, port, settings.identity).apply {
@@ -173,6 +191,246 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     private fun say(text: String?) = _state.update { it.copy(message = text) }
     fun clearMessage() = say(null)
+
+    // ---- Rooms ---------------------------------------------------------------------------------
+
+    /** Switches which room the remote drives: drops the old room's connections and connects the new one's. */
+    fun setRoom(room: Room) {
+        if (room == settings.room) return
+        settings.room = room
+        atv?.close(); atv = null
+        lg?.close(); lg = null
+        atvApps = emptyMap()
+        lgApps = emptyList()
+        lastPowerOn = null
+        _state.update {
+            it.copy(
+                room = room,
+                target = settings.target,
+                volumeTarget = settings.volumeTarget,
+                atv = if (settings.atvCredentials != null && settings.atvHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
+                lg = if (settings.lgHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
+                message = "Now controlling the ${room.label}",
+            )
+        }
+        reconnect()
+    }
+
+    private val livingRoom get() = settings.room == Room.LIVING_ROOM
+
+    /** Picks a Living Room activity and starts it: the devices it needs come on and the receiver switches over. */
+    fun selectActivity(activity: Activity) {
+        settings.activity = activity
+        _state.update { it.copy(activity = activity) }
+        run("start ${activity.label}") { startActivity(activity) }
+    }
+
+    private suspend fun startActivity(activity: Activity) {
+        lastPowerOn = true
+        val errors = mutableListOf<String>()
+        // The TV first: it takes the longest to come up.
+        if (activity.usesTv) {
+            settings.lgMac?.let { mac -> runCatching { WebOsClient.wakeOnLan(mac) } }
+            if (ir.available) ir.send(IrCodes.LgTv.powerOn)
+        } else {
+            runCatching { withLg(IrCodes.LgTv.powerOff) { it.powerOff() } }
+        }
+        runCatching { receiverOn(activity) }.onFailure { errors += "Receiver: ${it.message}" }
+        when (activity) {
+            Activity.XBOX -> if (settings.xboxLiveId.isNotEmpty()) {
+                runCatching { Xbox.powerOn(settings.xboxHost.ifEmpty { "255.255.255.255" }, settings.xboxLiveId) }
+                    .onFailure { errors += "Xbox: ${it.message}" }
+            }
+            Activity.APPLE_TV -> if (settings.atvCredentials != null) {
+                runCatching { withAtv { it.wake() } }.onFailure { errors += "Apple TV: ${it.message}" }
+            }
+            // The Switch wakes from its controller; the Blu-ray player has only a power toggle,
+            // so it's turned on by hand (its button on the Controls page).
+            Activity.SWITCH, Activity.BLURAY, Activity.RECORDS -> Unit
+        }
+        say(errors.joinToString("\n").ifEmpty { null })
+        if (activity.usesTv) switchTvToAppleTvWhenReady()
+    }
+
+    /** Turns the receiver on and selects the activity's input. */
+    private suspend fun receiverOn(activity: Activity) {
+        val input = settings.activityInput(activity)
+        val client = receiverClient()
+        if (client == null) {
+            if (!ir.available) throw IllegalStateException("Set up the receiver in Settings")
+            ir.send(IrCodes.Yamaha.powerOn)
+            throw IllegalStateException("Turned on by IR; set up its Wi-Fi address in Settings to switch inputs")
+        }
+        try {
+            client.power(true)
+        } catch (e: Exception) {
+            if (ir.available) ir.send(IrCodes.Yamaha.powerOn)
+            markReceiver(LinkState.OFFLINE)
+            throw e
+        }
+        // Right after waking, the receiver can refuse an input change for a moment.
+        if (runCatching { client.input(input) }.isFailure) {
+            delay(1500)
+            runCatching { client.input(input) }.onFailure { throw IllegalStateException("Couldn't switch to ${input.uppercase()}") }
+        }
+        refreshReceiver(show = false)
+    }
+
+    /** Turns the Living Room off: receiver, TV and Apple TV. The Xbox and Blu-ray follow the TV over HDMI-CEC. */
+    private suspend fun livingRoomOff() {
+        lastPowerOn = false
+        val errors = mutableListOf<String>()
+        val client = receiverClient()
+        if (client != null) {
+            runCatching { client.power(false) }.onFailure { if (ir.available) ir.send(IrCodes.Yamaha.standby) else errors += "Receiver: ${it.message}" }
+        } else if (ir.available) {
+            ir.send(IrCodes.Yamaha.standby)
+        }
+        runCatching { withLg(IrCodes.LgTv.powerOff) { it.powerOff() } }.onFailure { errors += "TV: ${it.message}" }
+        if (settings.atvCredentials != null) {
+            runCatching { withAtv { it.sleep() } }.onFailure { errors += "Apple TV: ${it.message}" }
+        }
+        say(errors.joinToString("\n").ifEmpty { null })
+        refreshReceiver(show = false)
+    }
+
+    /** In the Living Room, apps and shows play on the Apple TV, so switch to it first. */
+    private suspend fun showAppleTv() {
+        if (!livingRoom || _state.value.activity == Activity.APPLE_TV) return
+        settings.activity = Activity.APPLE_TV
+        _state.update { it.copy(activity = Activity.APPLE_TV) }
+        startActivity(Activity.APPLE_TV)
+    }
+
+    /** The power button for the current activity's own device, when it has one that isn't automatic. */
+    fun devicePower() = run("device power") {
+        when (_state.value.activity) {
+            Activity.XBOX -> ir.send(IrCodes.Xbox.power)
+            Activity.BLURAY -> ir.send(IrCodes.PanasonicBluray.power)
+            else -> Unit
+        }
+    }
+
+    /** Opens or closes the Blu-ray player's disc tray. */
+    fun eject() = run("eject") { ir.send(IrCodes.PanasonicBluray.eject) }
+
+    // ---- Receiver ------------------------------------------------------------------------------
+
+    private var yamaha: YamahaClient? = null
+
+    private fun receiverClient(): YamahaClient? {
+        val host = settings.yamahaHost.ifEmpty { return null }
+        return yamaha ?: YamahaClient(host).also { yamaha = it }
+    }
+
+    private fun markReceiver(link: LinkState) = _state.update { it.copy(receiver = link) }
+
+    /** Reads the receiver's status; [show] pops up the big volume readout. */
+    private suspend fun refreshReceiver(show: Boolean) {
+        val client = receiverClient() ?: return
+        val status = try {
+            client.status()
+        } catch (e: Exception) {
+            markReceiver(LinkState.OFFLINE)
+            return
+        }
+        _state.update {
+            it.copy(
+                receiver = LinkState.CONNECTED,
+                receiverStatus = status,
+                volumeShownAt = if (show) System.currentTimeMillis() else it.volumeShownAt,
+            )
+        }
+    }
+
+    @Volatile private var foreground = false
+
+    /** The activity reports when it's on screen, so the receiver is only polled while someone is looking. */
+    fun setForeground(on: Boolean) { foreground = on }
+
+    private fun watchReceiver() {
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                if (foreground && livingRoom && settings.yamahaHost.isNotEmpty()) refreshReceiver(show = false)
+                delay(3000)
+            }
+        }
+    }
+
+    private suspend fun receiverVolumeStep(direction: Int) {
+        val client = receiverClient()
+        if (client == null) {
+            ir.send(if (direction > 0) IrCodes.Yamaha.volumeUp else IrCodes.Yamaha.volumeDown)
+            return
+        }
+        try {
+            client.volumeStep(direction)
+        } catch (e: Exception) {
+            if (!ir.available) throw e
+            ir.send(if (direction > 0) IrCodes.Yamaha.volumeUp else IrCodes.Yamaha.volumeDown)
+            return
+        }
+        refreshReceiver(show = true)
+    }
+
+    fun findYamaha() = background("find receiver") {
+        _state.update { it.copy(busy = true, yamahaFound = emptyList()) }
+        try {
+            val found = YamahaClient.discover()
+            _state.update { it.copy(yamahaFound = found) }
+            if (found.isEmpty()) say("No Yamaha receiver found. Is it on Wi-Fi, with Network Standby on?")
+        } finally {
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    fun setYamahaAddress(host: String) {
+        settings.yamahaHost = host
+        yamaha = null
+        _state.update {
+            it.copy(
+                receiver = if (host.isBlank()) LinkState.NOT_SET_UP else LinkState.OFFLINE,
+                receiverStatus = null, receiverInputs = emptyList(), yamahaFound = emptyList(),
+            )
+        }
+        if (host.isNotBlank()) loadReceiverInputs()
+    }
+
+    /** Reads the receiver's inputs and, for activities not set by hand, picks the input named after them. */
+    fun loadReceiverInputs() = background("receiver inputs") {
+        val client = receiverClient() ?: throw IllegalStateException("Set the receiver's address first")
+        val inputs = client.inputs()
+        for (activity in Activity.entries) {
+            if (settings.hasActivityInput(activity)) continue
+            // Only a single clear match counts: two inputs both named "Apple TV" says nothing.
+            inputs.filter { input -> input.id.startsWith("hdmi") || input.id == "phono" }
+                .filter { input -> activity.nameHints.any { input.name.contains(it, ignoreCase = true) } }
+                .singleOrNull()?.let { settings.setActivityInput(activity, it.id) }
+        }
+        _state.update { it.copy(receiverInputs = inputs, receiver = LinkState.CONNECTED) }
+        refreshReceiver(show = false)
+    }
+
+    fun setActivityInput(activity: Activity, input: String) {
+        settings.setActivityInput(activity, input)
+    }
+
+    fun findXbox() = background("find Xbox") {
+        _state.update { it.copy(busy = true, xboxFound = emptyList()) }
+        try {
+            val found = Xbox.discover()
+            _state.update { it.copy(xboxFound = found) }
+            if (found.isEmpty()) say("No Xbox found. Is it on (or in Sleep mode) and on the same network?")
+        } finally {
+            _state.update { it.copy(busy = false) }
+        }
+    }
+
+    fun chooseXbox(found: Xbox.Found) {
+        settings.xboxHost = found.host
+        settings.xboxLiveId = found.liveId
+        _state.update { it.copy(xboxFound = emptyList(), message = "Xbox saved: ${found.liveId}") }
+    }
 
     // ---- Connections --------------------------------------------------------------------------
 
@@ -313,20 +571,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     }
 
     fun key(key: Key) = run(key.name) {
+        if (livingRoom) return@run livingRoomKey(key)
         when (_state.value.target) {
-            Target.APPLE_TV -> withAtv { atv ->
-                when (key) {
-                    Key.UP -> atv.press(HidCommand.Up)
-                    Key.DOWN -> atv.press(HidCommand.Down)
-                    Key.LEFT -> atv.press(HidCommand.Left)
-                    Key.RIGHT -> atv.press(HidCommand.Right)
-                    Key.OK -> atv.press(HidCommand.Select)
-                    Key.BACK -> atv.press(HidCommand.Menu)
-                    Key.HOME -> atv.press(HidCommand.Home)
-                    Key.PLAY_PAUSE -> atv.press(HidCommand.PlayPause)
-                    Key.MENU -> atv.press(HidCommand.Home, holdMs = 1000) // long-press Home: Control Center
-                }
-            }
+            Target.APPLE_TV -> appleTvKey(key)
             Target.LG_TV -> {
                 val (button, code) = when (key) {
                     Key.UP -> "UP" to IrCodes.LgTv.up
@@ -344,6 +591,60 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private suspend fun appleTvKey(key: Key) = withAtv { atv ->
+        when (key) {
+            Key.UP -> atv.press(HidCommand.Up)
+            Key.DOWN -> atv.press(HidCommand.Down)
+            Key.LEFT -> atv.press(HidCommand.Left)
+            Key.RIGHT -> atv.press(HidCommand.Right)
+            Key.OK -> atv.press(HidCommand.Select)
+            Key.BACK -> atv.press(HidCommand.Menu)
+            Key.HOME -> atv.press(HidCommand.Home)
+            Key.PLAY_PAUSE -> atv.press(HidCommand.PlayPause)
+            Key.MENU -> atv.press(HidCommand.Home, holdMs = 1000) // long-press Home: Control Center
+        }
+    }
+
+    /** The player has separate Play and Pause, so Play/Pause alternates between them. */
+    private var blurayPlaying = false
+
+    private suspend fun livingRoomKey(key: Key) {
+        when (_state.value.activity) {
+            Activity.APPLE_TV -> appleTvKey(key)
+            Activity.XBOX -> ir.send(
+                when (key) {
+                    Key.UP -> IrCodes.Xbox.up
+                    Key.DOWN -> IrCodes.Xbox.down
+                    Key.LEFT -> IrCodes.Xbox.left
+                    Key.RIGHT -> IrCodes.Xbox.right
+                    Key.OK -> IrCodes.Xbox.a
+                    Key.BACK -> IrCodes.Xbox.b
+                    Key.HOME -> IrCodes.Xbox.home
+                    Key.PLAY_PAUSE -> IrCodes.Xbox.playPause
+                    Key.MENU -> IrCodes.Xbox.menu
+                },
+            )
+            Activity.BLURAY -> ir.send(
+                when (key) {
+                    Key.UP -> IrCodes.PanasonicBluray.up
+                    Key.DOWN -> IrCodes.PanasonicBluray.down
+                    Key.LEFT -> IrCodes.PanasonicBluray.left
+                    Key.RIGHT -> IrCodes.PanasonicBluray.right
+                    Key.OK -> IrCodes.PanasonicBluray.ok
+                    Key.BACK -> IrCodes.PanasonicBluray.back
+                    Key.HOME -> IrCodes.PanasonicBluray.home
+                    Key.MENU -> IrCodes.PanasonicBluray.popUp
+                    Key.PLAY_PAUSE -> {
+                        blurayPlaying = !blurayPlaying
+                        if (blurayPlaying) IrCodes.PanasonicBluray.play else IrCodes.PanasonicBluray.pause
+                    }
+                },
+            )
+            Activity.SWITCH -> say("Use the Switch's controller; this remote handles power and volume")
+            Activity.RECORDS -> say("Records: volume and mute work here")
+        }
+    }
+
     // ---- Volume ----------------------------------------------------------------------------------
     //
     // Holding a volume key must never build a backlog that keeps changing the volume after the
@@ -355,11 +656,14 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     private var volumeRepeat: Job? = null
     private var volumeWatchdog: Job? = null
     private var heldVolumeCommand: HidCommand? = null
+    @Volatile private var volumeHeld = false
+    @Volatile private var volumeDirection = 1
+    private val volumePresses = java.util.concurrent.atomic.AtomicInteger(0)
 
     /** Lets go of any held volume key, e.g. when the app goes to the background. */
     fun releaseVolume() {
         heldVolumeCommand?.let { volumeHold(if (it == HidCommand.VolumeUp) 1 else -1, down = false) }
-        volumeRepeat?.cancel()
+        volumeHeld = false
     }
 
     /** Call with down=true when a volume key or button is pressed and down=false on release. */
@@ -384,17 +688,25 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            VolumeTarget.LG_TV, VolumeTarget.SOUNDBAR_IR -> {
-                volumeRepeat?.cancel()
+            VolumeTarget.LG_TV, VolumeTarget.SOUNDBAR_IR, VolumeTarget.RECEIVER -> {
+                // Every press sends at least one step, even a quick tap or one that arrives while
+                // the last step is still on its way; holding repeats until release.
+                volumeHeld = down
                 if (!down) return
+                volumeDirection = direction
+                volumePresses.incrementAndGet()
+                if (volumeRepeat?.isActive == true) return
                 volumeRepeat = viewModelScope.launch(Dispatchers.IO) {
-                    var first = true
+                    var steps = 0
                     while (true) {
+                        val tapped = volumePresses.getAndUpdate { if (it > 0) it - 1 else 0 } > 0
+                        if (!tapped && !volumeHeld) break
                         _state.update { it.copy(pressedAt = System.currentTimeMillis()) }
-                        runCatching { volumeStep(direction) }.onFailure { say(it.message); return@launch }
+                        runCatching { volumeStep(volumeDirection) }.onFailure { volumePresses.set(0); say(it.message); return@launch }
                         _state.update { it.copy(sentAt = System.currentTimeMillis()) }
-                        delay(if (first) 450 else 180)
-                        first = false
+                        steps++
+                        // A held key waits a moment before repeating, like a real remote.
+                        if (volumeHeld && volumePresses.get() == 0) delay(if (steps == 1) 450 else 180)
                     }
                 }
             }
@@ -415,6 +727,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
             VolumeTarget.LG_TV ->
                 if (direction > 0) withLg(IrCodes.LgTv.volumeUp) { it.volumeUp() }
                 else withLg(IrCodes.LgTv.volumeDown) { it.volumeDown() }
+            VolumeTarget.RECEIVER -> receiverVolumeStep(direction)
             else -> ir.send(if (direction > 0) IrCodes.DenonSoundbar.volumeUp else IrCodes.DenonSoundbar.volumeDown)
         }
     }
@@ -426,6 +739,16 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     fun mute() = run("mute") {
         when (_state.value.volumeTarget) {
             VolumeTarget.LG_TV -> withLg(IrCodes.LgTv.mute, retryWithIr = false) { it.setMute(!it.isMuted()) }
+            VolumeTarget.RECEIVER -> {
+                val client = receiverClient()
+                val status = client?.let { runCatching { it.status() }.getOrNull() }
+                if (client != null && status != null) {
+                    client.mute(!status.muted)
+                    refreshReceiver(show = true)
+                } else {
+                    ir.send(IrCodes.Yamaha.mute)
+                }
+            }
             VolumeTarget.APPLE_TV, VolumeTarget.SOUNDBAR_IR -> {
                 if (!ir.available) throw IllegalStateException("No IR emitter on this device")
                 ir.send(IrCodes.DenonSoundbar.mute)
@@ -443,6 +766,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     /** Turns everything on: wakes the Apple TV (which wakes the TV over HDMI-CEC) and the TV itself. */
     fun powerOn() = run("power on") {
+        if (livingRoom) return@run startActivity(_state.value.activity)
         lastPowerOn = true
         val errors = mutableListOf<String>()
         if (settings.lgHost.isNotEmpty()) {
@@ -479,6 +803,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     /** Turns everything off. */
     fun powerOff() = run("power off") {
+        if (livingRoom) return@run livingRoomOff()
         lastPowerOn = false
         val errors = mutableListOf<String>()
         if (settings.atvCredentials != null) {
@@ -501,6 +826,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
      * says (that switch only steers the D-pad and keys).
      */
     fun launch(shortcut: AppShortcut) = run("open ${shortcut.label}") {
+        showAppleTv()
         withAtv { atv ->
             if (atvApps.isEmpty()) atvApps = atv.apps()
             val bundle = atvBundleFor(shortcut)
@@ -510,7 +836,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     }
 
     /** Opens a link on the Apple TV, e.g. a show's page in its streaming app. */
-    fun openUrl(url: String) = run("open link") { withAtv { it.launchUrl(url) } }
+    fun openUrl(url: String) = run("open link") { showAppleTv(); withAtv { it.launchUrl(url) } }
 
     /**
      * Opens a show. Most services' shows open on their page in the Apple TV app, whose Play
@@ -522,6 +848,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         if (!AppleTvLinks.listsShowsFrom(app)) return launch(app)
         run("open ${show.name}") {
             val link = shows.appleTvLink(show)
+            showAppleTv()
             withAtv { it.launchUrl(link) }
         }
     }

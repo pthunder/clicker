@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // The remote just woke up or came back to Clicker: get connections ready before a button is pressed.
+        controller.setForeground(true)
         controller.reconnect()
         // Replay the intro when the remote is picked up again after sitting idle.
         if (stoppedAt != 0L && System.currentTimeMillis() - stoppedAt > INTRO_REPLAY_AFTER_MS) {
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         controller.releaseVolume()
+        controller.setForeground(false)
         stoppedAt = System.currentTimeMillis()
     }
 
@@ -69,8 +71,13 @@ class MainActivity : ComponentActivity() {
         // The launcher is exported, so any installed app could send these. Only development
         // builds (installed with adb) honour them.
         if (!BuildConfig.DEBUG) return
+        intent?.getStringExtra("room")?.let { r -> Room.entries.firstOrNull { it.name == r }?.let(controller::setRoom) }
         intent?.getStringExtra("atv_host")?.let { controller.setAppleTvAddress(it) }
         intent?.getStringExtra("lg_host")?.let { controller.setLgAddress(it) }
+        intent?.getStringExtra("yamaha_host")?.let { controller.setYamahaAddress(it) }
+        intent?.getStringExtra("xbox_host")?.let { host ->
+            intent.getStringExtra("xbox_live_id")?.let { controller.chooseXbox(dev.clicker.remote.xbox.Xbox.Found(host, "Xbox", it)) }
+        }
         // For testing deep links: --es open_url https://www.netflix.com/title/...
         intent?.getStringExtra("open_url")?.let { controller.openUrl(it) }
     }
