@@ -42,6 +42,16 @@ class Settings(context: Context) {
         get() = prefs.getString("xbox_live_id", "") ?: ""
         set(v) = prefs.edit().putString("xbox_live_id", v.trim()).apply()
 
+    /** Microsoft sign-in for opening Xbox apps through the cloud. Stays on the device. */
+    var xboxRefreshToken: String?
+        get() = prefs.getString("xbox_refresh_token", null)
+        set(v) = prefs.edit().putString("xbox_refresh_token", v).apply()
+
+    /** The console's id in Microsoft's device list (usually the same as its live id). */
+    var xboxConsoleId: String
+        get() = prefs.getString("xbox_console_id", "") ?: ""
+        set(v) = prefs.edit().putString("xbox_console_id", v).apply()
+
     var activity: Activity
         get() = runCatching { Activity.valueOf(prefs.getString("activity", "")!!) }.getOrDefault(Activity.XBOX)
         set(v) = prefs.edit().putString("activity", v.name).apply()

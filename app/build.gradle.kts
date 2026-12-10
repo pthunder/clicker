@@ -32,6 +32,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
+        // Microsoft sign-in app for Xbox (an Azure "public client" id, not a secret), from
+        // `clicker.xboxClientId` in local.properties. Builds without one can't open Xbox apps.
+        val xboxClientId = rootProject.file("local.properties").takeIf { it.isFile }
+            ?.let { f -> Properties().apply { f.inputStream().use(::load) }.getProperty("clicker.xboxClientId") } ?: ""
+        buildConfigField("String", "XBOX_CLIENT_ID", "\"$xboxClientId\"")
         applicationId = "dev.clicker.remote"
         minSdk = 26
         targetSdk = 35

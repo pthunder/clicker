@@ -19,6 +19,7 @@ import dev.clicker.remote.shows.Show
 import dev.clicker.remote.shows.ShowStore
 import dev.clicker.remote.shows.StreamingApps
 import dev.clicker.remote.xbox.Xbox
+import dev.clicker.remote.xbox.XboxCloud
 import dev.clicker.remote.yamaha.YamahaClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,16 @@ val DEFAULT_SHORTCUTS = listOf(
     AppShortcut("Disney+", "Disney"),
 )
 
+/**
+ * Tiles for the Living Room's Xbox activity: the same streaming apps, then Game Pass and games,
+ * matched by name against what's installed on the console.
+ */
+val XBOX_SHORTCUTS = DEFAULT_SHORTCUTS.map { it.copy(atvBundle = null) } + listOf(
+    AppShortcut("Game Pass", "Game Pass"),
+    AppShortcut("GTA VI", "Grand Theft Auto VI"),
+    AppShortcut("Destiny 2", "Destiny 2"),
+)
+
 data class UiState(
     val room: Room = Room.DEN,
     /** The Living Room's current activity. */
@@ -86,9 +97,16 @@ data class UiState(
     val receiverInputs: List<YamahaClient.Input> = emptyList(),
     val yamahaFound: List<Pair<String, String>> = emptyList(),
     val xboxFound: List<Xbox.Found> = emptyList(),
+    /** While signing in to Xbox: the code to enter at microsoft.com/link. */
+    val xboxCode: XboxCloud.DeviceCode? = null,
+    val xboxSignedIn: Boolean = false,
+    /** What's on the Xbox right now, e.g. "Destiny 2". */
+    val xboxNowPlaying: String? = null,
+    /** Recently played Xbox games not already pinned, as extra tiles. */
+    val xboxRecent: List<AppShortcut> = emptyList(),
 )
 
-enum class Key { UP, DOWN, LEFT, RIGHT, OK, BACK, HOME, PLAY_PAUSE, MENU }
+enum class Key { UP, DOWN, LEFT, RIGHT, OK, BACK, HOME, PLAY_PAUSE, MENU, FAST_FORWARD, REWIND }
 
 /**
  * Everything the screen can do. Commands run one at a time, in order, off the main thread.
@@ -117,13 +135,15 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
             room = settings.room,
             activity = settings.activity,
             receiver = if (settings.yamahaHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
+            xboxSignedIn = settings.xboxRefreshToken != null,
             target = settings.target,
             volumeTarget = settings.volumeTarget,
             atv = if (settings.atvCredentials != null && settings.atvHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
             lg = if (settings.lgHost.isNotEmpty()) LinkState.OFFLINE else LinkState.NOT_SET_UP,
             irAvailable = ir.available,
             background = settings.backgroundMode,
-            artwork = DEFAULT_SHORTCUTS.mapNotNull { s -> Artwork(app).cached(s.label)?.let { s.label to it.path } }.toMap(),
+            artwork = (DEFAULT_SHORTCUTS + XBOX_SHORTCUTS).distinctBy { it.label }
+                .mapNotNull { s -> Artwork(app).cached(s.label)?.let { s.label to it.path } }.toMap(),
         ),
     )
     val state: StateFlow<UiState> = _state
@@ -168,6 +188,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
             runCatching { lgTv() }.onFailure { Log.w(TAG, "LG TV: $it") }
         }
         if (livingRoom) refreshReceiver(show = false)
+        if (livingRoom && _state.value.activity == Activity.XBOX) refreshXbox()
     }
 
     private fun newAppleTv(port: Int) = AppleTvClient(settings.atvHost, port, settings.identity).apply {
@@ -223,6 +244,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         settings.activity = activity
         _state.update { it.copy(activity = activity) }
         run("start ${activity.label}") { startActivity(activity) }
+        if (activity == Activity.XBOX) refreshXbox()
     }
 
     private suspend fun startActivity(activity: Activity) {
@@ -237,9 +259,15 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         }
         runCatching { receiverOn(activity) }.onFailure { errors += "Receiver: ${it.message}" }
         when (activity) {
-            Activity.XBOX -> if (settings.xboxLiveId.isNotEmpty()) {
-                runCatching { Xbox.powerOn(settings.xboxHost.ifEmpty { "255.255.255.255" }, settings.xboxLiveId) }
-                    .onFailure { errors += "Xbox: ${it.message}" }
+            Activity.XBOX -> {
+                if (settings.xboxLiveId.isNotEmpty()) {
+                    runCatching { Xbox.powerOn(settings.xboxHost.ifEmpty { "255.255.255.255" }, settings.xboxLiveId) }
+                        .onFailure { errors += "Xbox: ${it.message}" }
+                }
+                // The cloud wake works even when the console ignores the local one.
+                if (xboxCloud.signedIn && settings.xboxConsoleId.isNotEmpty()) {
+                    viewModelScope.launch(Dispatchers.IO) { runCatching { xboxCloud.wake(settings.xboxConsoleId) } }
+                }
             }
             Activity.APPLE_TV -> if (settings.atvCredentials != null) {
                 runCatching { withAtv { it.wake() } }.onFailure { errors += "Apple TV: ${it.message}" }
@@ -290,6 +318,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         if (settings.atvCredentials != null) {
             runCatching { withAtv { it.sleep() } }.onFailure { errors += "Apple TV: ${it.message}" }
         }
+        if (xboxCloud.signedIn && settings.xboxConsoleId.isNotEmpty()) {
+            runCatching { xboxCloud.turnOff(settings.xboxConsoleId) }.onFailure { errors += "Xbox: ${it.message}" }
+        }
         say(errors.joinToString("\n").ifEmpty { null })
         refreshReceiver(show = false)
     }
@@ -305,7 +336,16 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     /** The power button for the current activity's own device, when it has one that isn't automatic. */
     fun devicePower() = run("device power") {
         when (_state.value.activity) {
-            Activity.XBOX -> ir.send(IrCodes.Xbox.power)
+            Activity.XBOX -> {
+                val id = settings.xboxConsoleId
+                if (xboxCloud.signedIn && id.isNotEmpty()) {
+                    val on = xboxConsole().powerState.equals("On", true)
+                    if (on) xboxCloud.turnOff(id) else xboxCloud.wake(id)
+                    say(if (on) "Turning the Xbox off" else "Turning the Xbox on")
+                } else {
+                    ir.send(IrCodes.Xbox.power)
+                }
+            }
             Activity.BLURAY -> ir.send(IrCodes.PanasonicBluray.power)
             else -> Unit
         }
@@ -415,6 +455,145 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
         settings.setActivityInput(activity, input)
     }
 
+    // ---- Xbox apps (through Microsoft's cloud) ---------------------------------------------------
+
+    private val xboxCloud = XboxCloud(
+        BuildConfig.XBOX_CLIENT_ID,
+        loadRefreshToken = { settings.xboxRefreshToken },
+        saveRefreshToken = { token ->
+            settings.xboxRefreshToken = token
+            _state.update { it.copy(xboxSignedIn = token != null) }
+        },
+    )
+    val xboxCloudAvailable: Boolean get() = xboxCloud.configured
+    private var xboxApps: List<XboxCloud.App> = emptyList()
+
+    /** Shows a code to enter at microsoft.com/link, then waits for the sign-in. */
+    fun signInToXbox() = viewModelScope.launch(Dispatchers.IO) {
+        try {
+            val code = xboxCloud.startSignIn()
+            _state.update { it.copy(xboxCode = code) }
+            xboxCloud.finishSignIn(code)
+            _state.update { it.copy(xboxCode = null) }
+            xboxConsole()
+            say("Xbox signed in")
+            loadXboxApps()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _state.update { it.copy(xboxCode = null) }
+            say(e.message ?: "Xbox sign-in failed")
+        }
+    }
+
+    fun signOutOfXbox() {
+        xboxCloud.signOut()
+        xboxApps = emptyList()
+    }
+
+    /** The console's id in Microsoft's device list: the one matching the console found on Wi-Fi, else the first. */
+    private suspend fun xboxConsole(): XboxCloud.Console {
+        val consoles = xboxCloud.consoles()
+        Log.i(TAG, "Xbox consoles: ${consoles.joinToString { "${it.name} ${it.type} ${it.powerState}" }}")
+        val console = consoles.firstOrNull { it.id.equals(settings.xboxConsoleId, true) }
+            ?: consoles.firstOrNull { it.id.equals(settings.xboxLiveId, true) }
+            ?: consoles.firstOrNull()
+            ?: throw IllegalStateException("No Xbox on this Microsoft account. Turn on Remote features on the console.")
+        settings.xboxConsoleId = console.id
+        return console
+    }
+
+    private suspend fun loadXboxApps(): List<XboxCloud.App> {
+        if (xboxApps.isEmpty()) {
+            val id = settings.xboxConsoleId.ifEmpty { xboxConsole().id }
+            xboxApps = xboxCloud.installedApps(id)
+            Log.i(TAG, "Xbox apps: ${xboxApps.joinToString { if (it.productId.isEmpty()) "${it.name} [${it.aumid}]" else it.name }}")
+            fetchXboxArtworkLater()
+        }
+        return xboxApps
+    }
+
+    private suspend fun launchOnXbox(shortcut: AppShortcut) {
+        if (!xboxCloud.signedIn) throw IllegalStateException("Sign in to Xbox in Settings to open apps there")
+        val console = xboxConsole()
+        if (!console.powerState.equals("On", true)) {
+            runCatching { xboxCloud.wake(console.id) }
+            if (settings.xboxLiveId.isNotEmpty()) runCatching { Xbox.powerOn(settings.xboxHost.ifEmpty { "255.255.255.255" }, settings.xboxLiveId) }
+            delay(6000)
+        }
+        val app = xboxAppFor(shortcut, loadXboxApps())
+            ?: throw IllegalStateException("${shortcut.label} isn't installed on the Xbox")
+        xboxCloud.launch(console.id, app)
+        _state.update { it.copy(xboxNowPlaying = null) }
+        viewModelScope.launch { delay(8000); refreshXbox() }
+    }
+
+    private fun xboxAppFor(shortcut: AppShortcut, apps: List<XboxCloud.App>): XboxCloud.App? =
+        pick(apps.mapIndexed { i, a -> i.toString() to a.name }, shortcut.match)?.let { apps[it.toInt()] }
+            // Game Pass may not be listed as an app: fall back to its store product.
+            ?: if (shortcut.match == "Game Pass") XboxCloud.App(GAME_PASS_PRODUCT, "Game Pass") else null
+
+    private fun xboxProductFor(shortcut: AppShortcut, apps: List<XboxCloud.App>): String? =
+        xboxAppFor(shortcut, apps)?.productId?.takeIf { it.isNotEmpty() }
+
+    /** Refreshes "Now playing" and the recent games beside the queue (several cloud calls). */
+    fun refreshXbox() {
+        if (!xboxCloud.signedIn || !livingRoom) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (XBOX_SHORTCUTS.any { it.label !in _state.value.artwork }) {
+                runCatching { loadXboxApps() }
+                fetchXboxArtworkLater()
+            }
+            runCatching { xboxCloud.nowPlaying() }.onSuccess { name -> _state.update { it.copy(xboxNowPlaying = name) } }
+            runCatching { xboxCloud.recentGames() }.onSuccess { recent ->
+                val pinned = XBOX_SHORTCUTS.map { it.match.lowercase() }
+                val extra = recent.filter { r -> pinned.none { r.name.lowercase().contains(it) } }.take(3)
+                val found = mutableMapOf<String, String>()
+                for (r in extra) {
+                    val url = r.imageUrl ?: continue
+                    val https = url.replaceFirst(Regex("^http://"), "https://")
+                    artwork.fromLoader(r.name) { downloadBytes("$https?w=300&h=300") }?.let { found[r.name] = it.path }
+                }
+                _state.update { s -> s.copy(xboxRecent = extra.map { AppShortcut(it.name, it.name) }, artwork = s.artwork + found) }
+            }.onFailure { Log.w(TAG, "Xbox recent: $it") }
+        }
+    }
+
+    private fun downloadBytes(url: String): ByteArray {
+        val conn = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 5000; conn.readTimeout = 8000
+        return try { conn.inputStream.use { it.readBytes() } } finally { conn.disconnect() }
+    }
+
+    /** A button sent to the Xbox over the cloud when signed in (no aiming needed), else by IR. */
+    private suspend fun xboxKey(cloudKey: String?, irCode: IrSignal) {
+        val id = settings.xboxConsoleId
+        if (cloudKey != null && xboxCloud.signedIn && id.isNotEmpty()) {
+            try {
+                val started = System.currentTimeMillis()
+                xboxCloud.press(id, cloudKey)
+                Log.i(TAG, "Xbox $cloudKey took ${System.currentTimeMillis() - started} ms")
+                return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Xbox cloud key: $e")
+            }
+        }
+        ir.send(irCode)
+    }
+
+    private fun fetchXboxArtworkLater() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val found = mutableMapOf<String, String>()
+            for (s in XBOX_SHORTCUTS.filter { it.label !in _state.value.artwork }) {
+                val id = xboxProductFor(s, xboxApps) ?: continue
+                artwork.fromMicrosoftStore(s.label, id)?.let { found[s.label] = it.path }
+            }
+            if (found.isNotEmpty()) _state.update { it.copy(artwork = it.artwork + found) }
+        }
+    }
+
     fun findXbox() = background("find Xbox") {
         _state.update { it.copy(busy = true, xboxFound = emptyList()) }
         try {
@@ -452,7 +631,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                 atv = newAppleTv(found.port).also { it.connect(creds) }
             }
             _state.update { it.copy(atv = LinkState.CONNECTED) }
-            if (_state.value.artwork.size < DEFAULT_SHORTCUTS.size) fetchArtworkLater()
+            if (DEFAULT_SHORTCUTS.any { it.label !in _state.value.artwork }) fetchArtworkLater()
             return atv!!
         } catch (e: Exception) {
             _state.update { it.copy(atv = LinkState.OFFLINE) }
@@ -472,7 +651,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
             if (settings.lgCertPin == null) client.seenCertificate?.let { settings.lgCertPin = it }
             if (settings.lgMac == null) runCatching { client.macAddresses().firstOrNull()?.let { settings.lgMac = it } }
             _state.update { it.copy(lg = LinkState.CONNECTED, message = null) }
-            if (_state.value.artwork.size < DEFAULT_SHORTCUTS.size) fetchArtworkLater()
+            if (DEFAULT_SHORTCUTS.any { it.label !in _state.value.artwork }) fetchArtworkLater()
             return client
         } catch (e: Exception) {
             _state.update { it.copy(lg = LinkState.OFFLINE) }
@@ -585,6 +764,8 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                     Key.HOME -> "HOME" to IrCodes.LgTv.home
                     Key.PLAY_PAUSE -> "PLAY" to null
                     Key.MENU -> "MENU" to IrCodes.LgTv.settings
+                    Key.FAST_FORWARD -> "FASTFORWARD" to null
+                    Key.REWIND -> "REWIND" to null
                 }
                 withLg(code) { it.button(button) }
             }
@@ -602,6 +783,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
             Key.HOME -> atv.press(HidCommand.Home)
             Key.PLAY_PAUSE -> atv.press(HidCommand.PlayPause)
             Key.MENU -> atv.press(HidCommand.Home, holdMs = 1000) // long-press Home: Control Center
+            // tvOS has no skip buttons over Companion; the Siri Remote skips by pressing the ring's sides.
+            Key.FAST_FORWARD -> atv.press(HidCommand.Right)
+            Key.REWIND -> atv.press(HidCommand.Left)
         }
     }
 
@@ -611,19 +795,20 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
     private suspend fun livingRoomKey(key: Key) {
         when (_state.value.activity) {
             Activity.APPLE_TV -> appleTvKey(key)
-            Activity.XBOX -> ir.send(
-                when (key) {
-                    Key.UP -> IrCodes.Xbox.up
-                    Key.DOWN -> IrCodes.Xbox.down
-                    Key.LEFT -> IrCodes.Xbox.left
-                    Key.RIGHT -> IrCodes.Xbox.right
-                    Key.OK -> IrCodes.Xbox.a
-                    Key.BACK -> IrCodes.Xbox.b
-                    Key.HOME -> IrCodes.Xbox.home
-                    Key.PLAY_PAUSE -> IrCodes.Xbox.playPause
-                    Key.MENU -> IrCodes.Xbox.menu
-                },
-            )
+            Activity.XBOX -> when (key) {
+                Key.UP -> xboxKey("Up", IrCodes.Xbox.up)
+                Key.DOWN -> xboxKey("Down", IrCodes.Xbox.down)
+                Key.LEFT -> xboxKey("Left", IrCodes.Xbox.left)
+                Key.RIGHT -> xboxKey("Right", IrCodes.Xbox.right)
+                Key.OK -> xboxKey("A", IrCodes.Xbox.a)
+                Key.BACK -> xboxKey("B", IrCodes.Xbox.b)
+                Key.MENU -> xboxKey("Menu", IrCodes.Xbox.menu)
+                // Playback and Home go by IR: instant, where the cloud takes most of a second.
+                Key.HOME -> ir.send(IrCodes.Xbox.home)
+                Key.PLAY_PAUSE -> ir.send(IrCodes.Xbox.playPause)
+                Key.FAST_FORWARD -> ir.send(IrCodes.Xbox.fastForward)
+                Key.REWIND -> ir.send(IrCodes.Xbox.rewind)
+            }
             Activity.BLURAY -> ir.send(
                 when (key) {
                     Key.UP -> IrCodes.PanasonicBluray.up
@@ -634,6 +819,8 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
                     Key.BACK -> IrCodes.PanasonicBluray.back
                     Key.HOME -> IrCodes.PanasonicBluray.home
                     Key.MENU -> IrCodes.PanasonicBluray.popUp
+                    Key.FAST_FORWARD -> IrCodes.PanasonicBluray.fastForward
+                    Key.REWIND -> IrCodes.PanasonicBluray.rewind
                     Key.PLAY_PAUSE -> {
                         blurayPlaying = !blurayPlaying
                         if (blurayPlaying) IrCodes.PanasonicBluray.play else IrCodes.PanasonicBluray.pause
@@ -826,6 +1013,7 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
      * says (that switch only steers the D-pad and keys).
      */
     fun launch(shortcut: AppShortcut) = run("open ${shortcut.label}") {
+        if (livingRoom && _state.value.activity == Activity.XBOX) return@run launchOnXbox(shortcut)
         showAppleTv()
         withAtv { atv ->
             if (atvApps.isEmpty()) atvApps = atv.apps()
@@ -1006,6 +1194,9 @@ class RemoteController(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "Clicker"
+
+        /** Xbox Game Pass's store product, opened when no installed app is called Game Pass. */
+        private const val GAME_PASS_PRODUCT = "CFQ7TTC0K6L8"
 
         /** tvOS closes a pair-setup connection about 30 seconds after showing the code. */
         const val PAIRING_WINDOW_MS = 28_000L

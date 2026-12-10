@@ -129,6 +129,8 @@ class MainActivity : ComponentActivity() {
         KeyEvent.KEYCODE_BACK -> HwAction(false) { controller.key(Key.BACK) }
         KeyEvent.KEYCODE_MENU -> HwAction(false) { controller.key(Key.HOME) }
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK -> HwAction(false) { controller.key(Key.PLAY_PAUSE) }
+        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> HwAction(true) { controller.key(Key.FAST_FORWARD) }
+        KeyEvent.KEYCODE_MEDIA_REWIND -> HwAction(true) { controller.key(Key.REWIND) }
         KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_MUTE -> HwAction(false) { controller.mute() }
         KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_CHANNEL_UP -> HwAction(true) { controller.key(Key.UP) }
         KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> HwAction(true) { controller.key(Key.DOWN) }

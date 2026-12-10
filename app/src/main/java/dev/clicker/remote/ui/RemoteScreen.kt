@@ -91,9 +91,14 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Eject
 import androidx.compose.material.icons.filled.Radio
+import androidx.compose.material.icons.filled.Monitor
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.VideogameAsset
 import dev.clicker.remote.DEFAULT_SHORTCUTS
+import dev.clicker.remote.XBOX_SHORTCUTS
 import dev.clicker.remote.Key
 import dev.clicker.remote.LinkState
 import dev.clicker.remote.RemoteController
@@ -123,46 +128,50 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Room, device picker and power row; the Shows page hides them to make room for the list.
+        // One compact row: what to watch, power, and Settings (rooms are switched there).
+        // The Shows and Help pages hide it to make room for their lists.
         if (page != Page.SHOWS && page != Page.HELP) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RoomPicker(state.room, controller::setRoom, Modifier.weight(1f))
-                SignalLights(state.pressedAt, state.sentAt)
-                IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
-            }
-            if (livingRoom) {
-                ActivityPicker(state.activity, controller::selectActivity)
-            } else Row(verticalAlignment = Alignment.CenterVertically) {
-                // Which device the controls drive
-                SingleChoiceSegmentedButtonRow(Modifier.weight(1f)) {
-                    listOf(Target.APPLE_TV to "Apple TV", Target.LG_TV to "LG TV").forEachIndexed { i, (target, label) ->
-                        val link = if (target == Target.APPLE_TV) state.atv else state.lg
-                        SegmentedButton(
-                            selected = state.target == target,
-                            onClick = { controller.setTarget(target) },
-                            shape = SegmentedButtonDefaults.itemShape(i, 2),
-                            icon = { StatusDot(link) },
-                        ) { Text(label, fontSize = 14.sp) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                if (livingRoom) {
+                    Activity.entries.forEach { a ->
+                        val short = when (a) { Activity.APPLE_TV -> "Apple"; Activity.SWITCH -> "Switch"; else -> a.label }
+                        SourceIcon(a.icon, short, a.color, selected = state.activity == a) { controller.selectActivity(a) }
+                    }
+                } else {
+                    SourceIcon(Icons.Default.Tv, "Apple", Color(0xFFB0BEC5), state.target == Target.APPLE_TV, link = state.atv) {
+                        controller.setTarget(Target.APPLE_TV)
+                    }
+                    SourceIcon(Icons.Default.Monitor, "LG", Color(0xFFE91E63), state.target == Target.LG_TV, link = state.lg) {
+                        controller.setTarget(Target.LG_TV)
                     }
                 }
-            }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PillButton("On", Icons.Default.PowerSettingsNew, Modifier.weight(1f), tint = Color(0xFF66BB6A)) { controller.powerOn() }
-                PillButton("Off", Icons.Default.PowerSettingsNew, Modifier.weight(1f), tint = Color(0xFFEF9A9A)) { controller.powerOff() }
-                when {
-                    livingRoom && state.activity == Activity.XBOX ->
-                        PillButton("Xbox", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
-                    livingRoom && state.activity == Activity.BLURAY ->
-                        PillButton("Player", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
-                    else -> PillButton("Input", Icons.Default.Input, Modifier.weight(1f)) { controller.tvInput() }
+                Spacer(Modifier.weight(1f))
+                // One power button: red when things are on (tap turns them off), green when off.
+                val on = if (livingRoom) state.receiverStatus?.on == true else state.lg == LinkState.CONNECTED
+                Labeled(if (on) "Off" else "On", 40) {
+                    RoundIcon(
+                        Icons.Default.PowerSettingsNew, if (on) "Turn off" else "Turn on",
+                        if (on) Color(0xFFEF5350) else Color(0xFF66BB6A),
+                        onLongClick = { controller.powerOff() },
+                    ) { if (on) controller.powerOff() else controller.powerOn() }
+                }
+                Box(Modifier.padding(top = 10.dp)) { SignalLights(state.pressedAt, state.sentAt) }
+                Labeled("Settings", 40) {
+                    IconButton(onClick = onSettings, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Settings, "Settings and rooms") }
                 }
             }
         }
 
         AnimatedContent(page, Modifier.weight(1f), label = "main") { shown ->
             when (shown) {
-                Page.APPS -> AppGrid(state.artwork, onLaunch = controller::launch)
+                Page.APPS -> if (livingRoom && state.activity == Activity.XBOX) {
+                    Column {
+                        state.xboxNowPlaying?.let { NowPlaying(it) }
+                        AppGrid(XBOX_SHORTCUTS + state.xboxRecent, state.artwork, onLaunch = controller::launch)
+                    }
+                } else {
+                    AppGrid(DEFAULT_SHORTCUTS, state.artwork, onLaunch = controller::launch)
+                }
                 Page.SHOWS -> ShowsScreen(controller)
                 Page.CONTROLS -> Controls(controller)
                 Page.HELP -> HelpScreen(controller)
@@ -183,6 +192,77 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
     }
 }
 
+/** A slim bar naming what's on the Xbox right now. */
+@Composable
+private fun NowPlaying(name: String) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(14.dp))
+            .background(Color(0x99107C10)).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.Default.SportsEsports, null, Modifier.size(18.dp), tint = Color.White)
+        Spacer(Modifier.size(8.dp))
+        Text("Now playing  ", fontSize = 12.sp, color = Color(0xCCFFFFFF))
+        Text(name, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
+    }
+}
+
+/** Each activity's own colour: Xbox green, Nintendo red, and so on. */
+private val Activity.color: Color
+    get() = when (this) {
+        Activity.XBOX -> Color(0xFF107C10)
+        Activity.APPLE_TV -> Color(0xFFB0BEC5)
+        Activity.SWITCH -> Color(0xFFE60012)
+        Activity.BLURAY -> Color(0xFF1E88E5)
+        Activity.RECORDS -> Color(0xFFFFB300)
+    }
+
+/** A round source button: filled with its colour when selected, else its icon in that colour. */
+@Composable
+private fun SourceIcon(icon: ImageVector, label: String, color: Color, selected: Boolean, link: LinkState? = null, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Labeled(label, 42) { Box {
+        Surface(
+            onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onClick() },
+            modifier = Modifier.size(38.dp),
+            shape = CircleShape,
+            color = if (selected) color else MaterialTheme.colorScheme.surfaceVariant,
+            shadowElevation = if (selected) 6.dp else 0.dp,
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(icon, label, Modifier.size(21.dp), tint = if (selected) (if (color.luminance() > 0.5f) Color.Black else Color.White) else color)
+            }
+        }
+        if (link != null) Box(Modifier.align(Alignment.TopEnd)) { StatusDot(link) }
+    } }
+}
+
+/** An icon with a tiny name under it, in a fixed-width slot so the header row lines up. */
+@Composable
+private fun Labeled(label: String, width: Int, content: @Composable () -> Unit) {
+    Column(Modifier.width(width.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        content()
+        Text(
+            label, fontSize = 9.sp, color = Color(0xDDFFFFFF), maxLines = 1, softWrap = false,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Visible, modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RoundIcon(icon: ImageVector, label: String, tint: Color, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+    val haptics = LocalHapticFeedback.current
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant)
+            .combinedClickable(
+                onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onClick() },
+                onLongClick = onLongClick?.let { { haptics.performHapticFeedback(HapticFeedbackType.LongPress); it() } },
+            ),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, Modifier.size(21.dp), tint = tint) }
+}
+
 private val Activity.icon: ImageVector
     get() = when (this) {
         Activity.XBOX -> Icons.Default.SportsEsports
@@ -191,28 +271,6 @@ private val Activity.icon: ImageVector
         Activity.BLURAY -> Icons.Default.Album
         Activity.RECORDS -> Icons.Default.Radio
     }
-
-/** The Living Room's activities; tapping one starts it. */
-@Composable
-private fun ActivityPicker(current: Activity, onPick: (Activity) -> Unit) {
-    val haptics = LocalHapticFeedback.current
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Activity.entries.forEach { a ->
-            val selected = a == current
-            Surface(
-                onClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onPick(a) },
-                shape = RoundedCornerShape(18.dp),
-                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(a.icon, null, Modifier.size(18.dp), tint = if (selected) Color.White else Color(0xCCFFFFFF))
-                    Spacer(Modifier.size(6.dp))
-                    Text(a.label, fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
-                }
-            }
-        }
-    }
-}
 
 /** The receiver's volume, as a slim bar with its dB reading. */
 @Composable
@@ -299,9 +357,9 @@ private fun PageBar(page: Page, onPick: (Page) -> Unit) {
 }
 
 @Composable
-private fun AppGrid(artwork: Map<String, String>, onLaunch: (AppShortcut) -> Unit) {
+private fun AppGrid(apps: List<AppShortcut>, artwork: Map<String, String>, onLaunch: (AppShortcut) -> Unit) {
     // Two columns for up to four apps, three beyond that; scrolls when they don't all fit.
-    val columns = if (DEFAULT_SHORTCUTS.size <= 4) 2 else 3
+    val columns = if (apps.size <= 4) 2 else 3
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         modifier = Modifier.fillMaxSize(),
@@ -309,7 +367,7 @@ private fun AppGrid(artwork: Map<String, String>, onLaunch: (AppShortcut) -> Uni
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        items(DEFAULT_SHORTCUTS, key = { it.label }) { app ->
+        items(apps, key = { it.label }) { app ->
             AppTile(app, artwork[app.label], Modifier) { onLaunch(app) }
         }
     }
@@ -364,8 +422,18 @@ private fun Controls(controller: RemoteController) {
             PillButton("Mute", Icons.AutoMirrored.Filled.VolumeOff, Modifier.weight(0.8f), height = 52.dp) { controller.mute() }
             HoldButton("Vol", Icons.Default.Add, Modifier.weight(1f)) { down -> controller.volumeHold(+1, down) }
         }
-        if (state.room == Room.LIVING_ROOM && state.activity == Activity.BLURAY) {
-            PillButton("Eject", Icons.Default.Eject, Modifier.fillMaxWidth()) { controller.eject() }
+        // Less-used buttons that left the header: the TV's input picker, and power for players
+        // that can't be turned on automatically.
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val lr = state.room == Room.LIVING_ROOM
+            if (lr && state.activity == Activity.XBOX) {
+                PillButton("Xbox", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
+            }
+            if (lr && state.activity == Activity.BLURAY) {
+                PillButton("Player", Icons.Default.PowerSettingsNew, Modifier.weight(1f)) { controller.devicePower() }
+                PillButton("Eject", Icons.Default.Eject, Modifier.weight(1f)) { controller.eject() }
+            }
+            PillButton("TV input", Icons.Default.Input, Modifier.weight(1f)) { controller.tvInput() }
         }
     }
 }
@@ -401,7 +469,7 @@ private fun SignalLights(pressedAt: Long, sentAt: Long) {
         delay(250)
         sentLit = false
     }
-    Column(Modifier.padding(start = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    Column(Modifier.padding(start = 2.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Light(pressedLit, Color(0xFFFFB300))
         Light(sentLit, Color(0xFF66BB6A))
     }
@@ -410,7 +478,7 @@ private fun SignalLights(pressedAt: Long, sentAt: Long) {
 @Composable
 private fun Light(on: Boolean, color: Color) {
     Box(
-        Modifier.requiredSize(10.dp).clip(CircleShape)
+        Modifier.requiredSize(7.dp).clip(CircleShape)
             .background(if (on) color else color.copy(alpha = 0.18f)),
     )
 }

@@ -40,7 +40,13 @@ class TvMaze(private val http: OkHttpClient) {
 
     data class Season(val number: Int, val episodes: Int?)
 
-    data class Episode(val season: Int, val number: Int, val airdate: String?, val name: String = "") {
+    /** Someone in a show or episode: [character] is the part they play. */
+    data class CastMember(val personId: Int, val name: String, val character: String?, val photoUrl: String?)
+
+    /** A show a person appears in, with their part. */
+    data class Credit(val show: Found, val character: String?, val guest: Boolean = false)
+
+    data class Episode(val season: Int, val number: Int, val airdate: String?, val name: String = "", val id: Int = 0) {
         val code: String get() = "S$season E$number"
     }
 
@@ -59,6 +65,20 @@ class TvMaze(private val http: OkHttpClient) {
     }
 
     fun seasons(id: Int): List<Season> = parseSeasons(get("$BASE/shows/$id/seasons"))
+
+    /** The show's main cast. */
+    fun cast(showId: Int): List<CastMember> = parseCast(get("$BASE/shows/$showId/cast"))
+
+    /** Guest stars in one episode. */
+    fun guestCast(episodeId: Int): List<CastMember> = parseCast(get("$BASE/episodes/$episodeId/guestcast"))
+
+    /** Every show a person has been in: main roles newest first, then guest spots. */
+    fun credits(personId: Int): List<Credit> {
+        val main = parseCredits(get("$BASE/people/$personId/castcredits?embed[]=show&embed[]=character"))
+        val guest = runCatching { parseCredits(get("$BASE/people/$personId/guestcastcredits?embed[]=episode&embed[]=character"), guest = true) }
+            .getOrDefault(emptyList())
+        return main.sortedByDescending { it.show.premiered ?: "" } + guest.distinctBy { it.show.id }.filter { g -> main.none { it.show.id == g.show.id } }
+    }
 
     private fun get(url: String): String {
         val request = Request.Builder().url(url).header("User-Agent", "Clicker remote (open source)").build()
@@ -95,9 +115,40 @@ class TvMaze(private val http: OkHttpClient) {
                 episodes = embedded?.optJSONArray("episodes")?.let { a ->
                     (0 until a.length()).map { a.getJSONObject(it) }
                         .filter { !it.isNull("number") }
-                        .map { Episode(it.optInt("season"), it.optInt("number"), it.optStringOrNull("airdate"), it.optString("name")) }
+                        .map { Episode(it.optInt("season"), it.optInt("number"), it.optStringOrNull("airdate"), it.optString("name"), it.optInt("id")) }
                 }.orEmpty(),
             )
+        }
+
+        fun parseCast(json: String): List<CastMember> {
+            val array = JSONArray(json)
+            return (0 until array.length()).map { array.getJSONObject(it) }.map { c ->
+                val person = c.getJSONObject("person")
+                CastMember(
+                    personId = person.getInt("id"),
+                    name = person.getString("name"),
+                    character = c.optJSONObject("character")?.optStringOrNull("name"),
+                    photoUrl = person.optJSONObject("image")
+                        ?.optStringOrNull("medium")?.replace("http://", "https://"),
+                )
+            }.distinctBy { it.personId }
+        }
+
+        /** Cast credits embed the show; guest credits embed the episode, whose show link gives the id only. */
+        fun parseCredits(json: String, guest: Boolean = false): List<Credit> {
+            val array = JSONArray(json)
+            return (0 until array.length()).map { array.getJSONObject(it) }.mapNotNull { c ->
+                val embedded = c.optJSONObject("_embedded") ?: return@mapNotNull null
+                val character = embedded.optJSONObject("character")?.optStringOrNull("name")
+                if (!guest) {
+                    Credit(parseShow(embedded.getJSONObject("show")), character)
+                } else {
+                    val href = embedded.optJSONObject("episode")?.optJSONObject("_links")?.optJSONObject("show")?.optString("href")
+                    val id = href?.substringAfterLast('/')?.toIntOrNull() ?: return@mapNotNull null
+                    val name = embedded.optJSONObject("episode")?.optJSONObject("_links")?.optJSONObject("show")?.optStringOrNull("name")
+                    Credit(Found(id, name ?: "Show $id", null, null, "", null), character, guest = true)
+                }
+            }
         }
 
         fun parseSeasons(json: String): List<Season> {

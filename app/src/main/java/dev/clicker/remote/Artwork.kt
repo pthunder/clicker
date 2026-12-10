@@ -17,6 +17,7 @@ import java.net.URLEncoder
  * - Apple TV apps: looked up on Apple's public iTunes Search API by bundle id (only the bundle id
  *   of a public app is sent).
  * - LG apps: fetched from the TV itself.
+ * - Xbox games: the Microsoft Store's public catalogue, by store product id.
  */
 class Artwork(context: Context) {
     private val dir = File(context.filesDir, "artwork").apply { mkdirs() }
@@ -34,6 +35,30 @@ class Artwork(context: Context) {
             val result = json.optJSONArray("results")?.optJSONObject(0) ?: return@runCatching null
             val art = result.optString("artworkUrl512").ifEmpty { result.optString("artworkUrl100") }
             if (art.isEmpty()) null else save(label, get(art))
+        }.onFailure { Log.w(TAG, "artwork for $label: $it") }.getOrNull()
+    }
+
+    /** Downloads a Microsoft Store (Xbox) product's square box art by its store id. */
+    suspend fun fromMicrosoftStore(label: String, productId: String): File? = withContext(Dispatchers.IO) {
+        cached(label)?.let { return@withContext it }
+        runCatching {
+            val lookup = "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=" +
+                URLEncoder.encode(productId, "UTF-8") + "&market=US&languages=en-US"
+            val product = JSONObject(get(lookup).decodeToString()).optJSONArray("Products")?.optJSONObject(0)
+            val images = product?.optJSONArray("LocalizedProperties")?.optJSONObject(0)?.optJSONArray("Images")
+                ?: return@runCatching null
+            val all = (0 until images.length()).map { images.getJSONObject(it) }
+            // Try the square art first; some products list images that come back empty.
+            val candidates = listOf("BoxArt", "Tile", "Logo", "Poster").flatMap { purpose ->
+                all.filter { it.optString("ImagePurpose") == purpose }.sortedByDescending { it.optInt("Width") }
+            }
+            for (image in candidates) {
+                val uri = image.getString("Uri").let { if (it.startsWith("//")) "https:$it" else it }
+                // Only the store-images host resizes; others return nothing for unknown parameters.
+                val bytes = runCatching { get(if ("store-images" in uri) "$uri?w=300&h=300" else uri) }.getOrNull()
+                if (bytes != null && bytes.size > 1000) return@runCatching save(label, bytes)
+            }
+            null
         }.onFailure { Log.w(TAG, "artwork for $label: $it") }.getOrNull()
     }
 

@@ -389,12 +389,28 @@ private fun LivingRoomSettings(controller: RemoteController) {
         if (settings.xboxLiveId.isNotEmpty()) "${settings.xboxHost} · ${settings.xboxLiveId}" else "Not set up",
         fontSize = 13.sp,
     )
-    OutlinedButton(onClick = controller::findXbox) { Text("Find") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = controller::findXbox) { Text("Find") }
+        when {
+            !controller.xboxCloudAvailable -> Unit
+            state.xboxSignedIn -> OutlinedButton(onClick = controller::signOutOfXbox) { Text("Sign out of Microsoft") }
+            state.xboxCode == null -> Button(onClick = { controller.signInToXbox() }) { Text("Sign in to open apps") }
+        }
+    }
+    state.xboxCode?.let { code ->
+        Text("On your phone, go to", fontSize = 13.sp)
+        Text(code.url.removePrefix("https://").removePrefix("www."), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text("and enter", fontSize = 13.sp)
+        Text(code.userCode, fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = 4.sp, color = MaterialTheme.colorScheme.primary)
+        Text("Sign in with the Microsoft account the Xbox uses. This screen updates when you're done.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    if (state.xboxSignedIn) Text("Signed in: app tiles open on the Xbox during the Xbox activity.", fontSize = 13.sp)
     state.xboxFound.forEach { found ->
         TextButton(onClick = { controller.chooseXbox(found) }) { Text("${found.name}  ${found.host}") }
     }
     Text(
-        "Turning the Xbox on over Wi-Fi needs its Power mode set to Sleep. Its buttons are sent by IR.",
+        "Turning the Xbox on over Wi-Fi needs its Power mode set to Sleep. Its buttons are sent by IR. " +
+            "Opening apps goes through Microsoft and needs Remote features on (Settings → Devices & connections).",
         fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }

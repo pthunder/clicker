@@ -132,6 +132,24 @@ class ShowStore(context: Context, private val scope: CoroutineScope) {
         }
     }
 
+    private val castCache = mutableMapOf<String, List<TvMaze.CastMember>>()
+    private val creditCache = mutableMapOf<Int, List<TvMaze.Credit>>()
+
+    /** The show's main cast. */
+    suspend fun cast(showId: Int): List<TvMaze.CastMember> = withContext(Dispatchers.IO) {
+        castCache.getOrPut("s$showId") { api.cast(showId) }
+    }
+
+    /** Guest stars in one episode. */
+    suspend fun guestCast(episodeId: Int): List<TvMaze.CastMember> = withContext(Dispatchers.IO) {
+        castCache.getOrPut("e$episodeId") { api.guestCast(episodeId) }
+    }
+
+    /** Every show a person is in. */
+    suspend fun credits(personId: Int): List<TvMaze.Credit> = withContext(Dispatchers.IO) {
+        creditCache.getOrPut(personId) { api.credits(personId) }
+    }
+
     /** A link that opens the show in the Apple TV app: its page if known, else a search. */
     suspend fun appleTvLink(show: Show): String = withContext(Dispatchers.IO) {
         if (appleTv.imdbFor(show.id) == null) runCatching { detail(show.id) }

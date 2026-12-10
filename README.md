@@ -31,7 +31,7 @@ and no server; the optional show tracking and help alerts use the online service
 | **LG TV** | IR (NEC) | power on/off, volume, input, navigation |
 | **Denon soundbar** | IR (Kaseikyo), *experimental* | power, volume, mute |
 | **Yamaha receiver** (MusicCast, e.g. TSR-7850 / RX-V6A) | Wi-Fi, Yamaha Extended Control, with IR fallback | power, input, volume with an on-screen dB readout, mute |
-| **Xbox One / Series** | Wi-Fi wake (SmartGlass discovery), IR | turn on from Sleep, arrows, A/B, home, menu, play/pause |
+| **Xbox One / Series** | Microsoft cloud (Remote features, after a one-time sign-in), Wi-Fi wake, IR | open apps and games, now playing, recent games, power, arrows/A/B/menu (cloud); home, play/pause, fast forward, rewind (IR) |
 | **Panasonic DP-UB820 Blu-ray** | IR (Kaseikyo) | power, arrows, OK, back, home, pop-up menu, play/pause, eject |
 
 The RS90's hardware keys (arrows, select, back, menu, volume, mute, play/pause, page up/down)
@@ -98,6 +98,11 @@ restart the device.
 **Apple TV pairing note:** tvOS drops the pairing connection about 30 seconds after it shows
 the code, so enter the code promptly (the dialog shows a countdown).
 
+## Cast
+
+Every show page lists its cast and the guest stars of the episode you're on (from TVmaze). Tap
+an actor to see their other shows and guest spots, and open any of them.
+
 ## Rooms and activities
 
 The top of the screen switches between rooms. Each room has its own Apple TV, TV and volume
@@ -123,6 +128,10 @@ matched automatically.
    Settings → Yamaha receiver → *Find* → *Connect* (turn on the receiver's *Network Standby* so it
    answers while off), then check each activity's input. Xbox → *Find* saves the console id; set
    its power mode to *Sleep* so it can be woken over Wi-Fi.
+5. **Xbox apps** (optional): register a free Azure app (public client, personal Microsoft
+   accounts) and put its client id in `local.properties` as `clicker.xboxClientId`. Then
+   Settings → Xbox → *Sign in to open apps* shows a code to enter at microsoft.com/link. Turn on
+   *Remote features* on the Xbox. Cloud buttons take most of a second, so playback and Home use IR.
 
 Addresses can also be set over adb:
 

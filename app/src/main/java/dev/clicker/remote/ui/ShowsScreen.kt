@@ -107,10 +107,27 @@ fun ShowsScreen(controller: RemoteController) {
     val scope = rememberCoroutineScope()
 
     // The detail screen sits over the list or the search, and Back returns to where it was opened.
+    // Shows and actors open on top of each other: show -> actor -> another show, and Back unwinds.
     var detailId by rememberSaveable { mutableStateOf<Int?>(null) }
-    detailId?.let { id ->
-        ShowDetail(id, controller, person, people, onBack = { detailId = null })
-        return
+    var trail by remember { mutableStateOf<List<Any>>(emptyList()) } // Int = show, CastMember = actor
+    val top = trail.lastOrNull() ?: detailId
+    when (top) {
+        is Int -> {
+            ShowDetail(
+                top, controller, person, people,
+                onBack = { if (trail.size > 1) trail = trail.dropLast(1) else { trail = emptyList(); detailId = null } },
+                onPerson = { trail = trail.ifEmpty { listOf<Any>(top) } + it },
+            )
+            return
+        }
+        is dev.clicker.remote.shows.TvMaze.CastMember -> {
+            PersonScreen(
+                top, controller,
+                onShow = { trail = trail + it },
+                onBack = { trail = trail.dropLast(1) },
+            )
+            return
+        }
     }
 
     if (searching) {

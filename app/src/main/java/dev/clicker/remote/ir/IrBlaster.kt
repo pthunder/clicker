@@ -77,6 +77,8 @@ object IrCodes {
         val menu = Nec.encode(ADDR, 0x6F)
         val view = Nec.encode(ADDR, 0x22)
         val playPause = Nec.encode(ADDR, 0x70)
+        val fastForward = Nec.encode(ADDR, 0x14)
+        val rewind = Nec.encode(ADDR, 0x15)
     }
 
     /** Panasonic DP-UB820 Blu-ray player (Flipper-IRDB Blu-Ray/Panasonic_DPUB820): Kaseikyo. */
@@ -90,6 +92,8 @@ object IrCodes {
         val play = Kaseikyo.encode(PLAYBACK, 0x0A0)
         val pause = Kaseikyo.encode(PLAYBACK, 0x060)
         val stop = Kaseikyo.encode(PLAYBACK, 0x000)
+        val fastForward = Kaseikyo.encode(PLAYBACK, 0x050)
+        val rewind = Kaseikyo.encode(PLAYBACK, 0x040)
         val home = Kaseikyo.encode(MENUS, 0x170)
         val back = Kaseikyo.encode(NAV, 0x010)
         val ok = Kaseikyo.encode(NAV, 0x020)

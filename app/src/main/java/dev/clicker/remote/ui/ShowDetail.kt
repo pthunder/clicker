@@ -57,7 +57,14 @@ import kotlinx.coroutines.launch
  * there's a Follow button.
  */
 @Composable
-fun ShowDetail(id: Int, controller: RemoteController, person: String?, people: List<String>, onBack: () -> Unit) {
+fun ShowDetail(
+    id: Int,
+    controller: RemoteController,
+    person: String?,
+    people: List<String>,
+    onBack: () -> Unit,
+    onPerson: (TvMaze.CastMember) -> Unit = {},
+) {
     val shows by controller.shows.shows.collectAsState(initial = null)
     val followed = shows?.firstOrNull { it.id == id }
     var details by remember(id) { mutableStateOf<TvMaze.Details?>(null) }
@@ -66,10 +73,22 @@ fun ShowDetail(id: Int, controller: RemoteController, person: String?, people: L
     var showAllEpisodes by remember(id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
+    var cast by remember(id) { mutableStateOf<List<TvMaze.CastMember>>(emptyList()) }
+    var guests by remember(id) { mutableStateOf<Pair<TvMaze.Episode, List<TvMaze.CastMember>>?>(null) }
     LaunchedEffect(id) {
         runCatching { controller.shows.detail(id) }
             .onSuccess { details = it }
             .onFailure { error = "Couldn't load this show. Is the remote online?" }
+        runCatching { controller.shows.cast(id) }.onSuccess { cast = it }
+    }
+    // Guest stars for the episode you're on: the next one to watch, else the latest that's aired.
+    LaunchedEffect(details, followed?.watchedSeason, followed?.watchedEpisode) {
+        val d = details ?: return@LaunchedEffect
+        val today = java.time.LocalDate.now().toString()
+        val aired = d.episodes.filter { it.airdate != null && it.airdate <= today }
+        val episode = followed?.let { f -> aired.firstOrNull { isAfter(it, f) } } ?: aired.lastOrNull() ?: return@LaunchedEffect
+        if (episode.id == 0) return@LaunchedEffect
+        runCatching { controller.shows.guestCast(episode.id) }.onSuccess { guests = episode to it }
     }
 
     val d = details
@@ -145,8 +164,21 @@ fun ShowDetail(id: Int, controller: RemoteController, person: String?, people: L
                     )
                 }
             }
+            if (cast.isNotEmpty()) item(key = "cast") { CastRow("Cast", cast.take(20), onPerson) }
+            guests?.let { (ep, people) ->
+                if (people.isNotEmpty()) item(key = "guests") { CastRow("Guest stars in ${ep.code}", people, onPerson) }
+            }
             d?.summary?.takeIf { it.isNotBlank() }?.let { summary ->
-                item(key = "summary") { Text(summary, fontSize = 14.sp, color = Color(0xEEFFFFFF)) }
+                item(key = "summary") {
+                    var expanded by remember(id) { mutableStateOf(false) }
+                    Column(Modifier.clickable { expanded = !expanded }) {
+                        Text(
+                            summary, fontSize = 14.sp, color = Color(0xEEFFFFFF),
+                            maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(if (expanded) "Less" else "More", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
 
             if (d == null) {
