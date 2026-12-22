@@ -105,13 +105,14 @@ an actor to see their other shows and guest spots, and open any of them.
 
 ## Rooms and activities
 
-The top of the screen switches between rooms. Each room has its own Apple TV, TV and volume
+Rooms are switched in **Settings** (the gear). Each room has its own Apple TV, TV and volume
 settings. The **Den** drives an Apple TV and an LG TV directly. The **Living Room** runs through
 an AV receiver and has activities: **Xbox** (the default), **Apple TV**, **Switch 2**,
 **Blu-ray** and **Records**. Picking one (or pressing *On*) turns on only what it needs (the
 TV, except for records, the receiver on that device's input, and the device itself where it can
 be woken), and the remote's keys then drive that device. Volume goes to the receiver and shows
-its level. Opening an app or a show switches to the Apple TV first. Receiver inputs for each
+its level. If the receiver is switched some other way (another remote, its front panel), the
+activity follows. Opening an app or a show switches to the Apple TV first. Receiver inputs for each
 activity are picked in Settings; inputs renamed on the receiver (for example "Switch 2") are
 matched automatically.
 
@@ -169,13 +170,15 @@ time the app starts, then deleted.
 ### Help alerts (optional)
 
 Help requests are sent with [Pushover](https://pushover.net) as emergency alerts, which repeat
-every 30 seconds until acknowledged. Create an application on pushover.net and enter its API
+every 30 seconds until acknowledged. If the network is down, the remote keeps trying for two
+minutes and then says the request was not sent. Requests are independent: a new one doesn't stop
+an earlier one. Create an application on pushover.net and enter its API
 token and your user key under Settings → Help alerts, or drop them in:
 
 ```bash
 adb push help.json /sdcard/Android/data/dev.clicker.remote/files/help.json
 # {"appToken": "...", "userKey": "...", "sender": "Sam", "recipient": "Alex",
-#  "requests": ["!Air machine", "Water please", "Coffee please"]}
+#  "remoteName": "Bedroom", "requests": ["!Air machine", "Water please", "Coffee please"]}
 ```
 
 The file is read the next time the app starts, then deleted from the device. Delete your local
@@ -214,7 +217,8 @@ encoders.
 
 - Apple TV keys and the LG client key are stored in the app's private storage on the device.
 - The LG TV uses a self-signed certificate; Clicker accepts it only for the TV's own address.
-- Device control talks only to the devices you set up.
+- Device control talks only to the devices you set up, with one exception: Xbox apps, buttons and
+  "now playing" go through Microsoft if you sign in. Only the sign-in token is kept, on the device.
 - Show tracking contacts TVmaze (show names you search or follow) and, if you add a token, TMDB.
   Help alerts go through Pushover. Tokens and keys are kept on the device, never in the code.
 
@@ -233,7 +237,7 @@ Every release must be signed with the same key, or Android refuses the update. P
 
 ## Security
 
-Clicker stores Apple TV pairing keys, the LG client key and any Pushover or TMDB tokens in the
+Clicker stores Apple TV pairing keys, the LG client key and any Microsoft, Pushover or TMDB tokens in the
 app's private storage on the device. If you find a security problem, please report it privately
 through GitHub's *Report a vulnerability* (Security tab) rather than in a public issue.
 

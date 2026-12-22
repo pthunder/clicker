@@ -205,6 +205,11 @@ fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () ->
             OutlinedTextField(sender, { sender = it; help.sender = it }, label = { Text("From") }, singleLine = true, modifier = Modifier.weight(1f))
             OutlinedTextField(recipient, { recipient = it; help.recipient = it }, label = { Text("To") }, singleLine = true, modifier = Modifier.weight(1f))
         }
+        var remoteName by remember(state.room) { mutableStateOf(help.remoteName) }
+        OutlinedTextField(
+            remoteName, { remoteName = it; help.remoteName = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text("This remote's name, shown in alerts") },
+        )
         OutlinedTextField(
             requests, { requests = it; help.requests = it.lines() },
             label = { Text("Buttons, one per line (start with ! for urgent)") }, modifier = Modifier.fillMaxWidth(), minLines = 3,
@@ -265,7 +270,7 @@ fun SettingsScreen(controller: RemoteController, lastKey: String?, onBack: () ->
 
         HorizontalDivider()
         Text(
-            "Clicker 0.1.0 · open source (MIT). Apple TV support follows pyatv; LG support follows aiowebostv.",
+            "Clicker ${dev.clicker.remote.BuildConfig.VERSION_NAME} · open source (MIT). Apple TV support follows pyatv; LG support follows aiowebostv.",
             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }

@@ -13,9 +13,11 @@ backup in `Documents/Clicker` stays until you delete it.
 - The RS90, charged, on the same Wi-Fi as your TV and Apple TV.
 - A computer with [Android platform tools](https://developer.android.com/tools/releases/platform-tools)
   (`adb`) and a USB-C cable.
-- The Clicker APK: from this repository's Releases page when one is published, from the
-  `clicker-debug-apk` artifact of the latest *Build* run under Actions, or built yourself (see
-  the README).
+- The Clicker APK: from this repository's Releases page when one is published, or built yourself
+  (see the README). The `clicker-debug-apk` artifact of a *Build* run under Actions is fine for a
+  quick try, but each run is signed with a different throwaway key: it can't update another copy
+  of Clicker, or be updated by one, without uninstalling first, which erases its pairings. Xbox
+  sign-in is also left out of it.
 
 ## 1. Turn on USB debugging
 
@@ -130,6 +132,7 @@ taps *Acknowledge*. The remote then shows when it was seen.
    **API Token**.
 3. Enter them under Clicker's **Settings → Help alerts** as *Application API token* and *User
    key (whose phone)*, with the names for *From* and *To*.
+   Name the remote if you have more than one, so alerts say where they came from.
    Edit the buttons there too; a line starting with `!` makes a request urgent (red button,
    siren, longer repeats).
 4. On an iPhone: *Settings → Notifications → Pushover* → allow **Critical Alerts** and **Time
@@ -138,6 +141,28 @@ taps *Acknowledge*. The remote then shows when it was seen.
 
 Help alerts depend on Wi-Fi, the internet and Pushover. They're for everyday requests, not a
 replacement for a medical alert system.
+
+## 9. Adding a second remote
+
+Remotes work independently and can control the same devices. Each follows what the devices report,
+so the power button and the Living Room's activity stay right when another remote was used last.
+
+1. Do steps 1–5 on the new remote, with an APK built with the **same signing key**. Pair it with
+   each Apple TV and TV itself; pairings can't be copied. With two remotes plugged in, tell `adb`
+   which one you mean: `adb devices` lists serials, then `adb -s <serial> ...`.
+2. Copy the show list, with what's been watched, from the first remote. Open Clicker once on the
+   new one first; it imports the list the next time it wakes or starts:
+
+```bash
+adb -s <first> pull /sdcard/Documents/Clicker/clicker-shows.json
+adb -s <new> push clicker-shows.json /sdcard/Android/data/dev.clicker.remote/files/import-shows.json
+```
+
+3. Enter the help alert keys (or push `help.json`, see the README) and give the remote its own name
+   under **Settings → Help alerts**. Alerts say which remote they came from.
+
+After that, each remote keeps its own show list: marking an episode watched on one doesn't change
+the other.
 
 ## Troubleshooting
 

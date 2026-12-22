@@ -1,12 +1,12 @@
 package dev.clicker.remote.lgtv
 
+import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -127,12 +127,50 @@ class WebOsClient(
         try {
             val message = JSONObject().put("id", id).put("type", "request").put("uri", "ssap://$uri").put("payload", payload)
             if (!ws.send(message.toString())) throw WebOsException("Connection to the TV closed")
-            val reply = withTimeout(6_000) { waiter.await() }
+            // Not withTimeout: its exception counts as a cancellation, which callers pass on
+            // instead of falling back to IR.
+            val reply = withTimeoutOrNull(REPLY_MS) { waiter.await() } ?: run {
+                dropDeadLink()
+                throw WebOsException("The TV didn't answer")
+            }
             if (reply.optString("type") == "error") throw WebOsException(reply.optString("error", "TV returned an error"))
             return reply.optJSONObject("payload") ?: JSONObject()
         } finally {
             pending.remove(id)
         }
+    }
+
+    /** When the TV last sent anything (counts time asleep). */
+    @Volatile private var lastMessageAt = 0L
+
+    /** After an idle spell, checks the link survived, so a button isn't spent on a dead one. */
+    suspend fun isAlive(): Boolean {
+        if (SystemClock.elapsedRealtime() - lastMessageAt < IDLE_MS) return true
+        val answered = withTimeoutOrNull(PROBE_MS) {
+            try { request("audio/getStatus"); true } catch (e: WebOsException) { isConnected }
+        } ?: false
+        if (!answered) dropDeadLink()
+        return answered
+    }
+
+    private fun dropDeadLink() {
+        val was = isConnected
+        isConnected = false
+        inputSocket?.cancel()
+        inputSocket = null
+        socket?.cancel()
+        if (was) onDisconnected?.invoke()
+    }
+
+    /** Whether the screen is on. In standby the TV can keep answering, so being connected isn't enough. */
+    suspend fun isOn(): Boolean {
+        val state = try {
+            request("com.webos.service.tvpower/power/getPowerState").optString("state")
+        } catch (e: WebOsException) {
+            if (!isConnected) throw e
+            "" // this TV doesn't report it; it's at least answering
+        }
+        return isOnState(state)
     }
 
     // ---- Commands -------------------------------------------------------------------------
@@ -222,6 +260,7 @@ class WebOsClient(
             override fun onOpen(webSocket: WebSocket, response: Response) { opened.complete(true) }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                lastMessageAt = SystemClock.elapsedRealtime()
                 if (!listen) return
                 val message = runCatching { JSONObject(text) }.getOrNull() ?: return
                 val id = message.optString("id")
@@ -295,6 +334,13 @@ class WebOsClient(
     }
 
     companion object {
+        private const val REPLY_MS = 6_000L
+        private const val IDLE_MS = 30_000L
+        private const val PROBE_MS = 1_500L
+
+        internal fun isOnState(state: String) =
+            listOf("standby", "suspend", "power off").none { state.contains(it, ignoreCase = true) }
+
         fun fingerprint(cert: X509Certificate): String =
             MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
 

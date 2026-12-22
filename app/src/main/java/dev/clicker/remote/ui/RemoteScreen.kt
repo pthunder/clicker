@@ -147,7 +147,7 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
                 }
                 Spacer(Modifier.weight(1f))
                 // One power button: red when things are on (tap turns them off), green when off.
-                val on = if (livingRoom) state.receiverStatus?.on == true else state.lg == LinkState.CONNECTED
+                val on = if (livingRoom) state.receiverStatus?.on == true else state.tvOn
                 Labeled(if (on) "Off" else "On", 40) {
                     RoundIcon(
                         Icons.Default.PowerSettingsNew, if (on) "Turn off" else "Turn on",
@@ -177,6 +177,8 @@ fun RemoteScreen(controller: RemoteController, onSettings: () -> Unit) {
                 Page.HELP -> HelpScreen(controller)
             }
         }
+
+        if (page != Page.HELP) HelpBanner(controller.help)
 
         if (state.message != null) {
             Text(

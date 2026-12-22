@@ -19,4 +19,14 @@ enum class Activity(val label: String, val defaultInput: String, val usesTv: Boo
     SWITCH("Switch 2", "hdmi4", true, listOf("switch", "nintendo")),
     BLURAY("Blu-ray", "hdmi2", true, listOf("blu", "bd", "panasonic", "disc")),
     RECORDS("Records", "phono", false, listOf("phono", "record", "turntable", "vinyl")),
+    ;
+
+    companion object {
+        /**
+         * The activity using the receiver's [input], or null if none does (AirPlay, say). When
+         * two share an input, [current] wins.
+         */
+        fun forInput(input: String, current: Activity, inputOf: (Activity) -> String): Activity? =
+            if (inputOf(current) == input) current else entries.firstOrNull { inputOf(it) == input }
+    }
 }

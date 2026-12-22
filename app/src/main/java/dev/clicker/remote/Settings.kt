@@ -1,6 +1,7 @@
 package dev.clicker.remote
 
 import android.content.Context
+import android.content.SharedPreferences
 import dev.clicker.remote.appletv.ClientIdentity
 import dev.clicker.remote.appletv.CompanionCredentials
 import kotlin.random.Random
@@ -17,12 +18,15 @@ enum class Target { APPLE_TV, LG_TV }
 enum class BackgroundMode(val label: String) { VIDEO("Intro video"), PHOTO("Photo"), NONE("None") }
 
 /** App settings, stored in SharedPreferences. Credentials stay on the device. */
-class Settings(context: Context) {
-    private val prefs = context.getSharedPreferences("clicker", Context.MODE_PRIVATE)
+class Settings private constructor(private val prefs: SharedPreferences, private val fixedRoom: Room?) {
+    constructor(context: Context) : this(context.getSharedPreferences("clicker", Context.MODE_PRIVATE), null)
+
+    /** The same settings, always for [room] even after the remote switches to another one. */
+    fun forRoom(room: Room) = Settings(prefs, room)
 
     /** The room being controlled. Device settings below belong to the current room. */
     var room: Room
-        get() = runCatching { Room.valueOf(prefs.getString("room", "")!!) }.getOrDefault(Room.DEN)
+        get() = fixedRoom ?: runCatching { Room.valueOf(prefs.getString("room", "")!!) }.getOrDefault(Room.DEN)
         set(v) = prefs.edit().putString("room", v.name).apply()
 
     /** The Den keeps the original (unprefixed) keys, so existing setups carry over. */
